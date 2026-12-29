@@ -2,7 +2,7 @@
 
 **An AI-assisted tracker for a job search: what I sent, what came back and what needs an answer.** A self-hosted [n8n](https://n8n.io) workflow watches Gmail for replies to job applications, has an LLM classify and summarise each one, links it to the application it answers, logs it to Google Sheets and pushes it to my phone. Every morning at 8 it sends a digest of the replies I haven't dealt with yet. The same Sheet holds the letters I sent and shows how far applications get, from sent to offer.
 
-> **In daily use since December 2026.** 50/50 on a hard labelled test set · read-only Gmail access · no API key needed · 63 offline tests.
+> **In daily use since December 2026.** 50/50 on a hard labelled test set · read-only Gmail access · no API key needed · 64 offline tests.
 
 **Jump to:** [Architecture](#architecture) · [Setup](#setup) · [Day-to-day use](#day-to-day-use) · [Troubleshooting](#troubleshooting) · [Privacy and security](#privacy-and-security)
 
@@ -375,7 +375,7 @@ Every run is listed under each workflow's **Executions** tab in n8n (http://loca
 
 ## Privacy and security
 
-- **What leaves your machine:** for each email that passes the inbox search and the filter, the sender, the subject and up to 4,000 characters of body text go to Anthropic (`claude`) or Google (`agy`) under your account. `claude` runs with `--no-session-persistence`. `agy` keeps each call as a conversation under `~/.gemini/antigravity-cli/`. Only job replies reach the Sheet and ntfy.sh. With `LETTERS_FILE` set, your letters are copied to the Sheet as they are in that file, so leave out your phone number and email if you plan to share it. The digest push carries the employer names and next steps of open replies, and a link to the (private) Sheet.
+- **What leaves your machine:** for each email that passes the inbox search and the filter, the sender, the subject and up to 4,000 characters of body text go to Anthropic (`claude`) or Google (`agy`) under your account. `claude` runs with `--no-session-persistence`. `agy` keeps each call as a conversation under `~/.gemini/antigravity-cli/`. Only job replies reach the Sheet and ntfy.sh. Email text is stored as plain text, so a subject such as `=IMPORTXML(…)` can't run as a formula and send data out of your Sheet. With `LETTERS_FILE` set, your letters are copied to the Sheet as they are in that file, so leave out your phone number and email if you plan to share it. The digest push carries the employer names and next steps of open replies, and a link to the (private) Sheet.
 - **Gmail access:** the Gmail credential is limited to `gmail.readonly` (setup step 5), so n8n's token can read mail but not send, label, archive or delete it. The workflow has no mail-changing node either. n8n's default for this credential is full Gmail access; leave Custom Scopes on.
 - **Prompt injection:** email text is untrusted.
   - The bridge runs `claude` with all tools disabled (`--tools ""`) and `agy` in plan mode, each in an empty temporary folder.

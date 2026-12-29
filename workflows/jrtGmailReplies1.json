@@ -311,7 +311,9 @@
             }
           ]
         },
-        "options": {}
+        "options": {
+          "cellFormat": "RAW"
+        }
       },
       "id": "6d1f3a52-1b7e-4c1e-9a10-000000000005",
       "name": "Append to Sheet",
@@ -326,7 +328,8 @@
           "id": "3qF90hwRl0rbdmAT",
           "name": "Google Sheets account"
         }
-      }
+      },
+      "notes": "Writes plain values (RAW): text from an email, such as a subject starting with \"=\", must never run as a formula."
     },
     {
       "parameters": {

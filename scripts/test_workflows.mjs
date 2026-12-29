@@ -643,6 +643,13 @@ test('stats: known job boards are not counted as company sites', () => {
     ['Upwork', 'JobStreet', 'Company or other site']);
 });
 
+test('email text is written to the Sheet as plain values, never as a formula', () => {
+  const nodes = [reply, lettersWf].flatMap((w) => w.nodes)
+    .filter((n) => n.type.endsWith('.googleSheets') && n.parameters.operation !== 'read');
+  assert.deepEqual(nodes.map((n) => [n.name, n.parameters.options.cellFormat]),
+    [['Append to Sheet', 'RAW'], ['Save letters', 'RAW'], ['Save stats', 'RAW']]);
+});
+
 test('a bridge restart is retried before a reply is given up as unclassified', () => {
   const node = reply.nodes.find((n) => n.name === 'Classify (bridge)');
   assert.deepEqual([node.retryOnFail, node.maxTries, node.waitBetweenTries, node.onError], [true, 3, 5000, 'continueRegularOutput']);
