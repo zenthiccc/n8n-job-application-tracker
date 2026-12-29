@@ -522,6 +522,99 @@
           "name": "Google Sheets account"
         }
       }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Letters + stats, step 2c: replies you answered somewhere Gmail can't see, such as a job board's own inbox.\n// The letters file says which messages are answered; the morning digest only finds answers sent from Gmail.\n// Matched by Gmail message id, and only rows still at \"new\" change, so a status you set yourself stays.\nconst LIMIT = 500; // like the digest's my_reply\nconst messageId = (link) => (String(link ?? '').match(/mail\\.google\\.com\\/.*#[a-z]+\\/([0-9A-Za-z]+)\\s*$/) || [])[1] || '';\nconst answers = new Map();\nfor (const l of $('Get letters (bridge)').all().map((i) => i.json)) {\n  for (const r of Array.isArray(l.replies) ? l.replies : []) {\n    const id = messageId(r.link);\n    if (id && r.answered_on) answers.set(id, r);\n  }\n}\nconst cap = (s) => (s.length > LIMIT ? `${s.slice(0, LIMIT - 1).trimEnd()}…` : s);\nreturn $('Read replies').all().map((i) => i.json)\n  .filter((r) => String(r.status ?? '').trim().toLowerCase() === 'new' && answers.has(messageId(r.gmail_link)))\n  .map((r) => {\n    const a = answers.get(messageId(r.gmail_link));\n    return { json: { gmail_link: r.gmail_link, status: 'replied', replied_at: a.answered_on, my_reply: cap(String(a.answer ?? '').trim()) } };\n  });\n"
+      },
+      "id": "5b0c7e10-3d52-4b7a-9f10-00000000000d",
+      "name": "Answered elsewhere",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1680,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.JRT_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "Replies"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "gmail_link"
+          ],
+          "schema": [
+            {
+              "id": "gmail_link",
+              "displayName": "gmail_link",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "replied_at",
+              "displayName": "replied_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "my_reply",
+              "displayName": "my_reply",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {
+          "handlingExtraData": "insertInNewColumn",
+          "cellFormat": "RAW"
+        }
+      },
+      "id": "5b0c7e10-3d52-4b7a-9f10-00000000000e",
+      "name": "Save answers",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1920,
+        340
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "3qF90hwRl0rbdmAT",
+          "name": "Google Sheets account"
+        }
+      },
+      "notes": "Updates status, replied_at and my_reply (matched by gmail_link). Written as plain values (RAW)."
     }
   ],
   "connections": {
@@ -614,6 +707,11 @@
             "node": "Changed stats",
             "type": "main",
             "index": 0
+          },
+          {
+            "node": "Answered elsewhere",
+            "type": "main",
+            "index": 0
           }
         ]
       ]
@@ -634,6 +732,17 @@
         [
           {
             "node": "Save stats",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Answered elsewhere": {
+      "main": [
+        [
+          {
+            "node": "Save answers",
             "type": "main",
             "index": 0
           }

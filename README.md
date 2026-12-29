@@ -2,7 +2,7 @@
 
 **An AI-assisted tracker for a job search: what I sent, what came back and what needs an answer.** A self-hosted [n8n](https://n8n.io) workflow watches Gmail for replies to job applications, has an LLM classify and summarise each one, links it to the application it answers, logs it to Google Sheets and pushes it to my phone. Every morning at 8 it sends a digest of the replies I haven't dealt with yet. The same Sheet holds the letters I sent and shows how far applications get, from sent to offer.
 
-> **In daily use since December 2026.** 50/50 on a hard labelled test set · read-only Gmail access · no API key needed · 64 offline tests.
+> **In daily use since December 2026.** 50/50 on a hard labelled test set · read-only Gmail access · no API key needed · 65 offline tests.
 
 **Jump to:** [Architecture](#architecture) · [Setup](#setup) · [Day-to-day use](#day-to-day-use) · [Troubleshooting](#troubleshooting) · [Privacy and security](#privacy-and-security)
 
@@ -144,6 +144,8 @@ A third workflow, **letters and stats**, runs every hour and fills two tabs:
 - **Letters**: one row per sent application, with the full letter, its match level, pay, job link, and the number and kind of replies it got. Letters come from a local JSON file (`LETTERS_FILE`, below) and are written as plain values, so a letter can't turn into a formula. Only new and changed rows are written, and columns you add yourself are left alone.
 - **Stats**: applications → replied → interviews → offers, with rates and the median days to the first reply, in total and by source, match level and month sent. An application counts once per stage, however many emails it got. The row **Replies without an application** counts the replies that aren't linked to one: they are missing from the rates until you fill in their `application_id`. With few applications the rates jump around, so read the counts first.
 
+It also marks a reply as `replied` when the letters file says you answered it somewhere Gmail can't see, such as a job board's own inbox. Only rows still at `new` change.
+
 You log applications with a Google Form ("Job application log") whose answers land in the **Applications** tab. Formulas there show each application's `id`, how many `replies` it has and its `last_reply`. n8n only reads that tab, never writes to it.
 
 Categories: `interview`, `screening_question`, `test_task`, `rejection`, `offer`, `other_job_reply`, plus `unclassified` when classification failed.
@@ -155,7 +157,7 @@ The Sheet and the push work on their own. To do more with a reply on the host (f
 - `REPLY_SPOOL`: a folder. **File reply (bridge)** sends each job reply to `POST /file`, and the bridge drops it there as one JSON file, `{"event": "reply", ...}` with the email text. When the digest sees that you answered, **File answer (bridge)** adds `{"event": "answered", "gmail_link", "replied_at", "my_reply"}`. Point a watcher at the folder (on macOS, a launchd job with `QueueDirectories`).
 - `APPLICATIONS_FILE`: a JSON list of applications with the Applications tab's columns. **Get local applications** reads it through `GET /applications`, and **Match application** uses it when the Sheet has no match, so applications you track elsewhere don't need a Form entry.
 
-- `LETTERS_FILE`: a JSON list of sent applications for the **Letters** and **Stats** tabs, served through `GET /letters`: `[{"application_id", "sent_on": "2026-12-01", "company", "role", "match", "pay", "job_link", "letter", "check", "replies": [{"date", "category"}]}]`. `check` is a free note, such as "no sent date". Without this file, Letters stays empty and Stats uses the Form's applications.
+- `LETTERS_FILE`: a JSON list of sent applications for the **Letters** and **Stats** tabs, served through `GET /letters`: `[{"application_id", "sent_on": "2026-12-01", "company", "role", "match", "pay", "job_link", "letter", "check", "replies": [{"date", "category", "link", "answered_on", "answer"}]}]`. The last three are optional: `link` is the message's Gmail link, and a reply with an `answered_on` date is marked `replied` in the **Replies** tab. Use them for answers you send outside Gmail. `check` is a free note, such as "no sent date". Without this file, Letters stays empty and Stats uses the Form's applications.
 
 All are off when empty. The two reply nodes continue on error, so a missing program never loses a reply; the letters sync stops on an error instead, so good numbers aren't overwritten with zeros. The email text goes only to the bridge on the same machine, never to the Sheet.
 

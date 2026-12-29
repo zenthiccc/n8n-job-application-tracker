@@ -134,6 +134,11 @@ Category `not_job_related` (newsletters, job alerts, promos, everything else) is
 - *Checked live 2026-12-29:* the first run wrote every letter and the stats; a repeat run wrote 0 rows.
 - **Found on the way: restarting the bridge lost classifications.** Four emails being classified during a restart were logged as `unclassified` ("socket hang up"). On SIGTERM the bridge now keeps answering, new mail included, until nothing is being classified; the installer waits for that (`ExitTimeOut` 300), and **Classify (bridge)** retries 3 times, 5 s apart, to cover the second or two between the old and the new process. n8n's retry reruns the whole node, and with "continue on error" only when the first item failed, which is what a refused connection does. *Checked live:* a reinstall during a classification waited 15 s and the answer arrived.
 
+## Answers sent outside Gmail (2026-12-30)
+
+- The digest finds answers only in Gmail's Sent mail, so a reply answered in a job board's own inbox (onlinejobs.ph) stayed at `new` and was pushed every morning.
+- The letters file now also carries `link`, `answered_on` and `answer` for each answered reply. In the hourly workflow, **Answered elsewhere** (Code) → **Save answers** marks the row with that Gmail message id as `replied`, only while its status is `new`.
+
 ## Formula injection (2026-12-29)
 
 - **Append to Sheet** used the Sheets node's default, `USER_ENTERED`, so a sender could put a formula in the subject or display name (`=IMPORTXML("https://…"&A2)`) and leak the Sheet. It now uses `cellFormat: RAW`. No stored row held a formula.

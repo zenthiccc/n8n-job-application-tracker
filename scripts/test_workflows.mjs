@@ -643,11 +643,24 @@ test('stats: known job boards are not counted as company sites', () => {
     ['Upwork', 'JobStreet', 'Company or other site']);
 });
 
+test('answers sent outside Gmail mark only the matching rows that are still new', () => {
+  const mail = (id) => `https://mail.google.com/mail/u/0/#all/${id}`;
+  const answered = (link, answer = 'Hi, any day works.') => ({ date: '2026-12-28', category: 'interview', link, answered_on: '2026-12-29', answer });
+  const letters = [{ application_id: 'a1', replies: [answered(mail('m1')), answered(mail('m2')), answered(mail('m5'), 'x'.repeat(900)),
+    { date: '2026-12-28', category: 'interview', link: mail('m3') }, answered('https://v2.onlinejobs.ph/message/conversation/m4'), answered('')] },
+  { application_id: 'a2' }];
+  const sheet = [['m1', 'new'], ['m2', 'done'], ['m3', 'new'], ['m4', 'new'], ['m5', ' New ']].map(([id, status]) => ({ gmail_link: mail(id), status }));
+  const out = run(codeOf(lettersWf, 'Answered elsewhere'), { nodes: { 'Get letters (bridge)': letters, 'Read replies': [...sheet, { status: 'new' }] } }).map((i) => i.json);
+  assert.deepEqual(out[0], { gmail_link: mail('m1'), status: 'replied', replied_at: '2026-12-29', my_reply: 'Hi, any day works.' });
+  assert.deepEqual(out.map((r) => r.gmail_link), [mail('m1'), mail('m5')]);
+  assert.equal(out[1].my_reply.length, 500);
+});
+
 test('email text is written to the Sheet as plain values, never as a formula', () => {
   const nodes = [reply, lettersWf].flatMap((w) => w.nodes)
     .filter((n) => n.type.endsWith('.googleSheets') && n.parameters.operation !== 'read');
   assert.deepEqual(nodes.map((n) => [n.name, n.parameters.options.cellFormat]),
-    [['Append to Sheet', 'RAW'], ['Save letters', 'RAW'], ['Save stats', 'RAW']]);
+    [['Append to Sheet', 'RAW'], ['Save letters', 'RAW'], ['Save stats', 'RAW'], ['Save answers', 'RAW']]);
 });
 
 test('a bridge restart is retried before a reply is given up as unclassified', () => {
