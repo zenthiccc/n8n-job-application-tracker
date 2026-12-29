@@ -1,0 +1,7 @@
+From: OnlineJobs.ph <support@onlinejobs.ph>
+Reply-To: rey@example.com
+Subject: Data Entry Automation - Alex Reyes
+
+Hi Alex, bago kami mag-decide, pagawa muna ng maliit na sample: i-scrape mo yung 20 rows dito sa sheet at ilagay sa CSV. Kailangan namin hanggang Friday. Salamat!
+
+---------- Sent via OnlineJobs.ph contact form (E100021) to https://www.onlinejobs.ph/jobseekers/info/1000001

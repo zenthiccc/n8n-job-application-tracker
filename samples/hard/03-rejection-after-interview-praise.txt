@@ -1,0 +1,10 @@
+From: Jon Petrov <jon@lanternworks.example.com>
+Subject: Thank you for the interview
+
+Hi Alex,
+
+Thank you again for the interview on Tuesday. The team really enjoyed talking to you, and your walkthrough of the scheduling tool was the best we saw.
+
+After a lot of back and forth we offered the position to someone with more Salesforce experience, and they accepted yesterday. I'd be glad to give feedback on a call if that is useful.
+
+Jon

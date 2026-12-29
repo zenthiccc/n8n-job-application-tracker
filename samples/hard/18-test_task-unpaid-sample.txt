@@ -1,0 +1,6 @@
+From: Omar Vance <omar@driftwood.example.com>
+Subject: Re: Make.com expert
+
+Alex, before we go further I'd like to see how you work. Can you build a small scenario that takes a Typeform answer and creates a Trello card? Record a Loom of it and send it over by Sunday.
+
+Omar

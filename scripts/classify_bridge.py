@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host-side classifier for Job Reply Tracker: n8n (in Docker) -> this bridge -> headless AI CLI.
+"""Host-side classifier for Job Application Tracker: n8n (in Docker) -> this bridge -> headless AI CLI.
 
 n8n can't run the logged-in `claude` / `agy` CLIs from inside its container, so this tiny
 HTTP server runs on the Mac and does it. One call returns the category, a confidence, a
@@ -10,12 +10,18 @@ one-sentence summary and the next step (PLAN.md -> Data model).
 
 HTTP: POST /classify  {"from", "reply_to", "subject", "body"}  -> 200 {category, confidence, employer, ...}
       GET  /health    -> 200 {"ok": true, "cli": "agy"}
+      GET  /applications  -> 200 [{id, Company, Role, "Job link", ...}] from APPLICATIONS_FILE ([] if unset)
+      GET  /letters   -> 200 [{application_id, sent_on, letter, replies, ...}] from LETTERS_FILE ([] if unset, 500 if unreadable)
+      POST /file      any JSON object -> 200 {"filed": true}; saved to REPLY_SPOOL for another program to pick up
 
 Settings (environment, or .env next to docker-compose.yml):
   AI_CLI         agy (default) | claude
   AI_MODEL       optional model name passed to the CLI (default: the CLI's own default)
   AI_TIMEOUT     seconds per call (default 120)
   BRIDGE_PORT    default 8765
+  APPLICATIONS_FILE  optional JSON list of applications kept outside the Sheet, same columns as its Applications tab
+  LETTERS_FILE   optional JSON list of sent applications with their letters, for the Letters and Stats tabs
+  REPLY_SPOOL    optional folder: each job reply is dropped there as one JSON file (off when empty)
 
 Python standard library only. No API key: the CLIs use their own subscription login.
 Email text is untrusted: the CLIs run with no tools, in an empty temp folder.
@@ -24,10 +30,12 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -164,6 +172,41 @@ def parse_output(cli, out):
     return normalize(result)
 
 
+def local_applications():
+    """The list in APPLICATIONS_FILE, or [] when it is unset, missing or unreadable."""
+    path = os.environ.get("APPLICATIONS_FILE", "").strip()
+    try:
+        rows = json.loads(Path(path).expanduser().read_text()) if path else []
+    except (OSError, ValueError):
+        return []
+    return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+
+def letters():
+    """The list in LETTERS_FILE, or [] when it is unset. A missing or broken file raises: an empty answer would
+    look like "no letters sent" and reset the stats."""
+    path = os.environ.get("LETTERS_FILE", "").strip()
+    rows = json.loads(Path(path).expanduser().read_text()) if path else []
+    if not isinstance(rows, list):
+        raise ValueError("LETTERS_FILE must hold a JSON list")
+    return [r for r in rows if isinstance(r, dict)]
+
+
+def spool(event):
+    """Drop one event in REPLY_SPOOL. Returns False when no folder is set."""
+    folder = os.environ.get("REPLY_SPOOL", "").strip()
+    if not folder:
+        return False
+    folder = Path(folder).expanduser()
+    folder.mkdir(parents=True, exist_ok=True)
+    name = f"{time.time_ns()}.json"
+    # Written next to the folder, then moved in: a watcher never sees half a file.
+    tmp = folder.parent / f".{name}.tmp"
+    tmp.write_text(json.dumps(event, ensure_ascii=False))
+    tmp.replace(folder / name)
+    return True
+
+
 _LOCK = threading.Lock()  # one CLI call at a time: protects the subscription quota
 
 
@@ -218,11 +261,26 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/health":
             self._send(200, {"ok": True, "cli": active_cli()})
+        elif self.path == "/applications":
+            self._send(200, local_applications())
+        elif self.path == "/letters":
+            try:
+                self._send(200, letters())
+            except (OSError, ValueError) as e:
+                self._send(500, {"error": f"LETTERS_FILE: {e}"})
         else:
             self._send(404, {"error": "not found"})
 
     def do_POST(self):
-        if self.path != "/classify":
+        working = getattr(self.server, "working", lambda change: None)
+        working(1)
+        try:
+            self.answer_post()
+        finally:
+            working(-1)
+
+    def answer_post(self):
+        if self.path not in ("/classify", "/file"):
             return self._send(404, {"error": "not found"})
         try:
             length = int(self.headers.get("Content-Length", "0"))
@@ -231,6 +289,11 @@ class Handler(BaseHTTPRequestHandler):
                 raise TypeError("body must be a JSON object")
         except (ValueError, TypeError) as e:
             return self._send(400, {"error": f"bad request: {e}"})
+        if self.path == "/file":
+            try:
+                return self._send(200, {"filed": spool(req)})
+            except OSError as e:
+                return self._send(500, {"error": str(e)})
         try:
             self._send(200, classify(req.get("from"), req.get("subject"), req.get("body"), req.get("reply_to")))
         except (ValueError, RuntimeError) as e:
@@ -240,6 +303,36 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):  # no email content in logs, only the request line
         sys.stderr.write("%s %s\n" % (self.log_date_time_string(), fmt % args))
+
+
+class Server(ThreadingHTTPServer):
+    """Counts the POST requests being answered. An open connection that sends nothing doesn't count."""
+    request_queue_size = 64
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.busy, self.lock = 0, threading.Lock()
+
+    def working(self, change):
+        with self.lock:
+            self.busy += change
+
+
+def serve(server):
+    """Run until SIGTERM or Ctrl-C, and then until no request is being answered: a restart must not lose replies.
+    New mail is still accepted meanwhile, instead of being refused for as long as the last email takes."""
+    def drain():
+        while server.busy:
+            time.sleep(0.1)
+        server.shutdown()
+
+    stop = lambda *_: threading.Thread(target=drain, daemon=True).start()
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    server.serve_forever()
+    while server.busy:  # accepted in the moment before the loop stopped
+        time.sleep(0.1)
+    server.server_close()
 
 
 def read_sample(path):
@@ -260,10 +353,10 @@ def main(argv):
     load_dotenv()
     if len(argv) >= 1 and argv[0] == "serve":
         port = int(os.environ.get("BRIDGE_PORT", "8765"))
-        server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        server = Server(("127.0.0.1", port), Handler)
         print(f"classify bridge on http://127.0.0.1:{port} using {active_cli()}",
               file=sys.stderr)
-        server.serve_forever()
+        serve(server)
     elif len(argv) >= 2 and argv[0] == "classify":
         for path in argv[1:]:
             try:

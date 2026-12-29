@@ -1,0 +1,8 @@
+From: Visa Service Centre <no-reply@visacentre.example.com>
+Subject: Interview appointment confirmed
+
+Dear Applicant,
+
+Your visa interview is confirmed for 5 January 2027 at 8:30. Bring your passport and proof of employment.
+
+This is an automated message.

@@ -1,0 +1,6 @@
+From: Lucas Meyer <lucas@quarrypoint.example.com>
+Subject: Re: Your take-home
+
+Hi Alex, thanks for sending the take-home. The API part is good, but the retry logic is missing. Could you add it and resubmit by Thursday so we can finish the review?
+
+Lucas

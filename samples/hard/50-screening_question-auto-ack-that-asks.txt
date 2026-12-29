@@ -1,0 +1,11 @@
+From: Careers <no-reply@juniperfield.example.com>
+Subject: Your application for Automation Lead
+
+Hi Alex,
+
+Thank you for applying. Your application is not complete yet: we need your answers to two questions before a recruiter can look at it.
+
+1. Are you allowed to work as a contractor in your country?
+2. What monthly rate are you looking for?
+
+Reply to this email with your answers by Thursday.

@@ -1,0 +1,10 @@
+From: Recruiting <recruiting@stonebridge.example.com>
+Subject: Complete your questionnaire
+
+Hi Alex,
+
+You're moving forward for AI Automation Engineer. Please fill in this short questionnaire about your experience and availability by Friday: https://forms.example.com/q/stonebridge
+
+It takes about five minutes. After that we decide who to interview.
+
+Stonebridge Recruiting

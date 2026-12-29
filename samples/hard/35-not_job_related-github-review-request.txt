@@ -1,0 +1,10 @@
+From: Devon K <notifications@github.example.com>
+Subject: Re: [alexr/scheduler] Add retry test (PR #12)
+
+devonk requested changes on this pull request.
+
+> assert attempts == 3
+
+Can you answer two questions here: why three, and is the test task name intentional?
+
+Reply to this email directly or view it on GitHub.

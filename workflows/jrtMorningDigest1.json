@@ -1,6 +1,6 @@
 {
   "id": "jrtMorningDigest1",
-  "name": "Job Reply Tracker – morning digest",
+  "name": "Job Application Tracker – morning digest",
   "description": null,
   "active": false,
   "isArchived": false,
@@ -130,7 +130,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// Morning digest, step 2: check each open reply's Gmail thread for a later SENT message from you.\n// Input: one Gmail thread per open reply, in the order of \"Open replies\". The thread request asks\n// for ids, labels and dates only, so unanswered threads never put email text in run data.\n// Answered = the thread has a SENT message dated after the reply itself (earliest SENT after that\n// reply wins, so multi-turn threads match each employer message to your actual reply to it).\n// A failed lookup counts as not answered, so a reply is never hidden or marked replied by mistake.\nconst rows = $('Open replies').all().map((i) => i.json);\nconst threads = $input.all().map((i) => i.json);\n// Asia/Manila is UTC+8 year-round (no DST); matches Append to Sheet's \"yyyy-MM-dd HH:mm\" format.\nconst manilaTime = (ms) => new Date(ms + 8 * 3600000).toISOString().slice(0, 16).replace('T', ' ');\n\nreturn rows.map((r, i) => {\n  const msgs = Array.isArray(threads[i]?.messages) ? threads[i].messages : [];\n  const since = Number(msgs.find((m) => m.id === r.message_id)?.internalDate) || r.t;\n  const sent = since\n    ? msgs\n      .filter((m) => (m.labelIds || []).includes('SENT') && Number(m.internalDate) > since)\n      .sort((a, b) => Number(a.internalDate) - Number(b.internalDate))[0]\n    : null;\n  return {\n    json: {\n      ...r,\n      is_answered: Boolean(sent),\n      sent_message_id: sent?.id || '',\n      replied_at: sent ? manilaTime(Number(sent.internalDate)) : '',\n    },\n  };\n});\n"
+        "jsCode": "// Morning digest, step 2: check each open reply's Gmail thread for a later SENT message from you,\n// and build a Gmail search query for unanswered rows to catch cross-thread replies or completion confirmations.\n// Input: one Gmail thread per open reply, in the order of \"Open replies\". The thread request asks\n// for ids, labels and dates only, so unanswered threads never put email text in run data.\n// Answered = the thread has a SENT message dated after the reply itself (earliest SENT after that\n// reply wins, so multi-turn threads match each employer message to your actual reply to it).\n// A failed lookup counts as not answered, so a reply is never hidden or marked replied by mistake.\nconst rows = $('Open replies').all().map((i) => i.json);\nconst threads = $input.all().map((i) => i.json);\n// Asia/Manila is UTC+8 year-round (no DST); matches Append to Sheet's \"yyyy-MM-dd HH:mm\" format.\nconst manilaTime = (ms) => new Date(ms + 8 * 3600000).toISOString().slice(0, 16).replace('T', ' ');\n\nconst emailOf = (s) => {\n  const str = String(s ?? '');\n  const angle = str.match(/<([^<>\\s]+@[^<>\\s]+)>/);\n  const plain = angle ? angle[1] : (str.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}/i) || [])[0];\n  return plain ? plain.toLowerCase() : '';\n};\nconst domainOf = (addr) => (addr.includes('@') ? addr.split('@')[1].toLowerCase() : '');\nconst isNoReply = (addr) => /^(no-?reply|do-?not-?reply|donotreply|notifications?|alerts?|mailer-daemon|bounces?|auto-?reply|system|support@onlinejobs\\.ph)/i.test(addr);\nconst SHARED_DOMAINS = new Set([\n  'gmail.com', 'googlemail.com', 'yahoo.com', 'outlook.com', 'hotmail.com', 'live.com',\n  'icloud.com', 'me.com', 'proton.me', 'protonmail.com', 'zoho.com', 'aol.com', 'ymail.com',\n  'onlinejobs.ph', 'linkedin.com', 'indeed.com', 'indeedemail.com', 'jobstreet.com',\n  'glassdoor.com', 'upwork.com', 'freelancer.com', 'wellfound.com', 'angel.co',\n  'testtrick.com', 'hackerrank.com', 'hackerrankforwork.com', 'codility.com', 'testgorilla.com',\n  'codesignal.com', 'qualified.io', 'vervoe.com', 'hirevue.com', 'coderbyte.com', 'karat.com',\n  'calendly.com', 'cal.com', 'chilipiper.com', 'goodtime.io', 'doodle.com', 'google.com',\n  'greenhouse.io', 'greenhouse-mail.io', 'lever.co', 'ashbyhq.com', 'workday.com',\n  'myworkday.com', 'icims.com', 'smartrecruiters.com', 'breezy.hr', 'bamboohr.com',\n  'jazzhr.com', 'recruitee.com', 'workablemail.com', 'applytojob.com', 'typeform.com',\n  'jotform.com', 'tally.so', 'surveymonkey.com', 'docusign.net', 'docusign.com',\n]);\nconst cleanEmployer = (s) => String(s ?? '').replace(/[\"()]/g, ' ').replace(/\\s+/g, ' ').trim();\nconst GENERIC_EMPLOYER = /^(hiring team|recruiting team|talent team|hr team|support|team|admin|unknown|n\\/a|none)$/i;\nconst CONFIRM_WORDS = '(completed OR submitted OR confirmed OR scheduled OR booked OR \"response recorded\")';\n\nconst buildQuery = (r, since) => {\n  if (!since) return '';\n  const afterSec = Math.max(0, Math.floor(since / 1000) - 60);\n  const addr = emailOf(r.from);\n  const dom = domainOf(addr);\n  const emp = cleanEmployer(r.employer);\n  const hasEmp = emp.length >= 3 && !GENERIC_EMPLOYER.test(emp);\n  const clauses = [];\n  if (addr && !isNoReply(addr)) {\n    clauses.push(dom && !SHARED_DOMAINS.has(dom) ? `(in:sent (to:${addr} OR to:${dom}))` : `(in:sent to:${addr})`);\n  }\n  if (hasEmp) clauses.push(`(in:sent \"${emp}\")`);\n  if (addr) clauses.push(`(from:${addr} ${CONFIRM_WORDS})`);\n  if (hasEmp) clauses.push(`(\"${emp}\" ${CONFIRM_WORDS})`);\n  return clauses.length ? `after:${afterSec} (${clauses.join(' OR ')})` : '';\n};\n\nreturn rows.map((r, i) => {\n  const msgs = Array.isArray(threads[i]?.messages) ? threads[i].messages : [];\n  const since = Number(msgs.find((m) => m.id === r.message_id)?.internalDate) || r.t || null;\n  const sent = since\n    ? msgs\n      .filter((m) => (m.labelIds || []).includes('SENT') && Number(m.internalDate) > since)\n      .sort((a, b) => Number(a.internalDate) - Number(b.internalDate))[0]\n    : null;\n  const isAnswered = Boolean(sent);\n  return {\n    json: {\n      ...r,\n      since,\n      is_answered: isAnswered,\n      new_status: isAnswered ? 'replied' : '',\n      sent_message_id: sent?.id || '',\n      replied_at: sent ? manilaTime(Number(sent.internalDate)) : '',\n      confirmation_note: '',\n      followup_query: isAnswered ? '' : buildQuery(r, since),\n    },\n  };\n});\n"
       },
       "id": "7e2a4b61-2c8f-4d2b-8b21-000000000009",
       "name": "Check threads",
@@ -143,14 +143,86 @@
     },
     {
       "parameters": {
-        "jsCode": "// Morning digest, step 3a: build the push from the replies still unanswered.\n// Returns nothing when every open reply was answered (the Sheet-update branch still runs).\nconst MAX_LINES = 10;\nconst rows = $input.all().map((i) => i.json);\nconst now = Date.now();\n// Calendar days in Asia/Manila (UTC+8, no DST): a reply from last night is \"1d\", not \"today\".\nconst manilaDay = (t) => Math.floor((t + 8 * 3600000) / 86400000);\nconst age = (t) => {\n  if (!t) return '?';\n  const days = manilaDay(now) - manilaDay(t);\n  return days <= 0 ? 'today' : `${days}d`;\n};\n\nconst open = rows.filter((r) => !r.is_answered);\nconst done = rows.length - open.length;\nif (!open.length) return [];\n\nconst lines = open.slice(0, MAX_LINES).map((r) => {\n  const who = String(r.employer || r.from || r.subject || '').trim();\n  const step = String(r.next_step ?? '').trim();\n  // application_id is the link (set by matching, or by hand); the label is display only.\n  const app = String(r.application_id || r.application || '').trim() ? '' : ' (no application)';\n  return `• ${String(r.category || 'reply').replace(/_/g, ' ')} – ${who} (${age(r.t)})${step ? `: ${step}` : ''}${app}`;\n});\nif (open.length > MAX_LINES) lines.push(`+${open.length - MAX_LINES} more`);\nif (done) lines.push(`+${done} marked \"replied\" in the Sheet`);\nreturn [{ json: {\n  title: `${open.length} open job ${open.length === 1 ? 'reply' : 'replies'}`,\n  message: lines.join('\\n'),\n  count: open.length,\n  answered: done,\n} }];\n"
+        "url": "=https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=10&q={{ encodeURIComponent($json.followup_query || 'rfc822msgid:jrt-skip-none') }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "gmailOAuth2",
+        "options": {}
+      },
+      "id": "7e2a4b61-2c8f-4d2b-8b21-000000000014",
+      "name": "Gmail: search follow-ups",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1440,
+        0
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "j3pIEkl5p4M2UF2m",
+          "name": "Gmail account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Morning digest, step 2b: deduplicate candidate message ids returned by Gmail: search follow-ups\n// so Gmail: get candidate fetches each message's metadata at most once. Emits a single _noop item\n// when there are no candidates so Resolve follow-ups still runs.\nconst checked = $('Check threads').all().map((i) => i.json);\nconst searches = $input.all().map((i) => i.json);\nconst seen = new Set();\nconst ids = [];\n\nchecked.forEach((r, i) => {\n  if (r.is_answered) return;\n  const msgs = Array.isArray(searches[i]?.messages) ? searches[i].messages : [];\n  for (const m of msgs.slice(0, 10)) {\n    if (m?.id && m.id !== r.message_id && !seen.has(m.id)) {\n      seen.add(m.id);\n      ids.push(m.id);\n    }\n  }\n});\n\nreturn ids.length\n  ? ids.map((candidate_id) => ({ json: { candidate_id, _noop: false } }))\n  : [{ json: { candidate_id: '', _noop: true } }];\n"
+      },
+      "id": "7e2a4b61-2c8f-4d2b-8b21-000000000015",
+      "name": "Expand follow-up candidates",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1680,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json._noop || !$json.candidate_id ? 'https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=1&q=rfc822msgid:jrt-skip-none' : 'https://gmail.googleapis.com/gmail/v1/users/me/messages/' + $json.candidate_id + '?format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Cc&metadataHeaders=Subject&fields=id,threadId,labelIds,internalDate,snippet,payload/headers' }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "gmailOAuth2",
+        "options": {}
+      },
+      "id": "7e2a4b61-2c8f-4d2b-8b21-000000000016",
+      "name": "Gmail: get candidate",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1920,
+        0
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "j3pIEkl5p4M2UF2m",
+          "name": "Gmail account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Morning digest, step 2c: for rows not answered in-thread, check candidate follow-ups for:\n// 1. A later cross-thread SENT email to the sender/domain/employer -> status \"replied\" (my_reply fetched downstream).\n// 2. A later completion/confirmation email (e.g. \"Assessment Completed\", Calendly \"Confirmed\") -> status \"done\".\n// Any failed lookup or ambiguous match keeps the row open so nothing is hidden by mistake.\nconst rows = $('Check threads').all().map((i) => i.json);\nconst searches = $('Gmail: search follow-ups').all().map((i) => i.json);\nconst fetched = $input.all().map((i) => i.json);\nconst byId = new Map(fetched.filter((m) => m && m.id && !m.error).map((m) => [m.id, m]));\nconst manilaTime = (ms) => new Date(ms + 8 * 3600000).toISOString().slice(0, 16).replace('T', ' ');\n\nconst decodeEntities = (s) => String(s || '')\n  .replace(/&nbsp;/gi, ' ')\n  .replace(/&amp;/gi, '&')\n  .replace(/&lt;/gi, '<')\n  .replace(/&gt;/gi, '>')\n  .replace(/&quot;/gi, '\"')\n  .replace(/&#0*39;|&#x0*27;|&apos;/gi, \"'\")\n  .replace(/&#(\\d+);/g, (_, n) => String.fromCharCode(Number(n)))\n  .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));\n\nconst emailOf = (s) => {\n  const str = String(s ?? '');\n  const angle = str.match(/<([^<>\\s]+@[^<>\\s]+)>/);\n  const plain = angle ? angle[1] : (str.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}/i) || [])[0];\n  return plain ? plain.toLowerCase() : '';\n};\nconst domainOf = (addr) => (addr.includes('@') ? addr.split('@')[1].toLowerCase() : '');\nconst isNoReply = (addr) => /^(no-?reply|do-?not-?reply|donotreply|notifications?|alerts?|mailer-daemon|bounces?|auto-?reply|system|support@onlinejobs\\.ph)/i.test(addr);\nconst SHARED_DOMAINS = new Set([\n  'gmail.com', 'googlemail.com', 'yahoo.com', 'outlook.com', 'hotmail.com', 'live.com',\n  'icloud.com', 'me.com', 'proton.me', 'protonmail.com', 'zoho.com', 'aol.com', 'ymail.com',\n  'onlinejobs.ph', 'linkedin.com', 'indeed.com', 'indeedemail.com', 'jobstreet.com',\n  'glassdoor.com', 'upwork.com', 'freelancer.com', 'wellfound.com', 'angel.co',\n  'testtrick.com', 'hackerrank.com', 'hackerrankforwork.com', 'codility.com', 'testgorilla.com',\n  'codesignal.com', 'qualified.io', 'vervoe.com', 'hirevue.com', 'coderbyte.com', 'karat.com',\n  'calendly.com', 'cal.com', 'chilipiper.com', 'goodtime.io', 'doodle.com', 'google.com',\n  'greenhouse.io', 'greenhouse-mail.io', 'lever.co', 'ashbyhq.com', 'workday.com',\n  'myworkday.com', 'icims.com', 'smartrecruiters.com', 'breezy.hr', 'bamboohr.com',\n  'jazzhr.com', 'recruitee.com', 'workablemail.com', 'applytojob.com', 'typeform.com',\n  'jotform.com', 'tally.so', 'surveymonkey.com', 'docusign.net', 'docusign.com',\n]);\nconst GENERIC_EMPLOYER = /^(hiring team|recruiting team|talent team|hr team|support|team|admin|unknown|n\\/a|none)$/i;\nconst norm = (s) => String(s ?? '').toLowerCase()\n  .replace(/\\b(inc|llc|ltd|corp|co|company|pty|gmbh|plc|limited)\\b\\.?/g, ' ')\n  .replace(/[^a-z0-9]+/g, ' ').trim();\nconst matchesEmployer = (emp, text) => {\n  const e = norm(emp);\n  if (e.length < 3) return false;\n  const h = norm(text);\n  const esc = e.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');\n  return new RegExp(`(?:^| )${esc}(?: |$)`).test(h);\n};\nconst hdr = (msg, name) => {\n  const found = (msg.payload?.headers || []).find((h) => String(h.name || '').toLowerCase() === name);\n  return String(found?.value || '');\n};\n\nconst CONFIRM_RE = /(?:\\b(?:assessment\\s+(?:completed|submitted)|test\\s+(?:completed|submitted)|task\\s+(?:completed|submitted)|challenge\\s+(?:completed|submitted)|successfully\\s+(?:completed|submitted)|submission\\s+(?:received|confirmed|complete|completed)|thank(?:s|\\s+you)\\s+for\\s+(?:completing|booking|scheduling|submitting\\s+(?:your|the|our)\\s+(?:assessment|test|task|challenge|questionnaire|responses?|assignment|work)|taking\\s+(?:the\\s+time\\s+to\\s+(?:complete|submit)|(?:your|the|our|this)\\s+(?:assessment|test|task|challenge|questionnaire|survey)))|you(?:'ve|\\s+have)\\s+(?:completed|submitted)|completed\\s+(?:your|the|our)\\s+(?:online\\s+)?(?:assessment|test|task|challenge|questionnaire|survey|form|coding|interview)|submitted\\s+(?:your|the|our)\\s+(?:online\\s+)?(?:assessment|test|task|challenge|questionnaire|survey|form)|interview\\s+(?:is\\s+)?(?:confirmed|scheduled|booked)|(?:booking|meeting|call|event|appointment)\\s+(?:is\\s+)?(?:confirmed|scheduled)|response\\s+(?:has\\s+been\\s+)?recorded|we(?:'ve|\\s+have)\\s+received\\s+your\\s+(?:submission|assessment|test|task|responses?))\\b|^(?:confirmed|scheduled|booked)\\s*[:\\-–])/im;\nconst REMINDER_SUBJ_RE = /\\b(reminder|don'?t\\s+forget|expir(?:ing|es|ed)|pending|haven'?t|hasn'?t|have\\s+not|not\\s+yet|action\\s+required|final\\s+notice|last\\s+chance)\\b/i;\nconst NOT_DONE_SNIP_RE = /\\b(not\\s+yet|haven'?t|hasn'?t|have\\s+not|has\\s+not|did\\s+not|didn'?t|once\\s+you|when\\s+you|after\\s+you|if\\s+you(?:'ve|\\s+have)?|before\\s+you|please\\s+(?:complete|submit)|remember\\s+to|don'?t\\s+forget|reminder|expir(?:ing|es|ed))\\b/i;\n\nreturn rows.map((r, i) => {\n  if (r.is_answered || !r.since) return { json: r };\n  const candIds = (Array.isArray(searches[i]?.messages) ? searches[i].messages : []).map((m) => m?.id).filter(Boolean);\n  const cands = candIds\n    .map((id) => byId.get(id))\n    .filter((m) => m && m.id !== r.message_id && Number(m.internalDate) > r.since)\n    .filter((m) => !(m.labelIds || []).some((l) => l === 'DRAFT' || l === 'TRASH' || l === 'SPAM'))\n    .sort((a, b) => Number(a.internalDate) - Number(b.internalDate));\n\n  const rAddr = emailOf(r.from);\n  const rDom = domainOf(rAddr);\n  const emp = String(r.employer ?? '').trim();\n  const hasEmp = norm(emp).length >= 3 && !GENERIC_EMPLOYER.test(emp);\n  const multiWordEmp = norm(emp).includes(' ');\n\n  const crossSent = cands.find((m) => {\n    if (!(m.labelIds || []).includes('SENT')) return false;\n    const toCc = `${hdr(m, 'to')} ${hdr(m, 'cc')}`.toLowerCase();\n    const subj = hdr(m, 'subject');\n    const snip = decodeEntities(m.snippet || '');\n    if (rAddr && !isNoReply(rAddr) && toCc.includes(rAddr)) return true;\n    if (rDom && !SHARED_DOMAINS.has(rDom) && toCc.includes(`@${rDom}`)) return true;\n    if (hasEmp && matchesEmployer(emp, multiWordEmp ? `${toCc} ${subj} ${snip}` : `${toCc} ${subj}`)) return true;\n    return false;\n  });\n  if (crossSent) {\n    return {\n      json: {\n        ...r,\n        is_answered: true,\n        new_status: 'replied',\n        sent_message_id: crossSent.id,\n        replied_at: manilaTime(Number(crossSent.internalDate)),\n        confirmation_note: '',\n      },\n    };\n  }\n\n  const confirmed = cands.find((m) => {\n    if ((m.labelIds || []).includes('SENT')) return false;\n    const mFrom = hdr(m, 'from');\n    const mAddr = emailOf(mFrom);\n    const mDom = domainOf(mAddr);\n    const mSubj = hdr(m, 'subject').trim();\n    const mSnip = decodeEntities(m.snippet || '').trim();\n    if (REMINDER_SUBJ_RE.test(mSubj)) return false;\n    const subjConfirmed = CONFIRM_RE.test(mSubj);\n    const snipConfirmed = CONFIRM_RE.test(mSnip) && !NOT_DONE_SNIP_RE.test(mSnip);\n    if (!subjConfirmed && !snipConfirmed) return false;\n    const allText = `${mFrom} ${mSubj} ${mSnip}`;\n    const sameNonShared = rDom && !SHARED_DOMAINS.has(rDom) && (mAddr === rAddr || mDom === rDom);\n    if (sameNonShared) return true;\n    const sameSharedSender = rAddr && (mAddr === rAddr || (rDom && mDom === rDom));\n    if (sameSharedSender) return !hasEmp || matchesEmployer(emp, allText);\n    return hasEmp && matchesEmployer(emp, allText);\n  });\n  if (confirmed) {\n    const mSubj = hdr(confirmed, 'subject').trim();\n    const mSnip = decodeEntities(confirmed.snippet || '').replace(/\\s+/g, ' ').trim();\n    const summary = mSubj && mSnip ? `${mSubj} — ${mSnip}` : (mSubj || mSnip);\n    return {\n      json: {\n        ...r,\n        is_answered: true,\n        new_status: 'done',\n        sent_message_id: '',\n        replied_at: manilaTime(Number(confirmed.internalDate)),\n        confirmation_note: summary ? `[confirmed] ${summary}` : '[confirmed]',\n      },\n    };\n  }\n\n  return { json: r };\n});\n"
+      },
+      "id": "7e2a4b61-2c8f-4d2b-8b21-000000000017",
+      "name": "Resolve follow-ups",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2160,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Morning digest, step 3a: build the push from the replies still unanswered.\n// Returns nothing when every open reply was answered or confirmed done (the Sheet-update branch still runs).\nconst MAX_LINES = 10;\nconst rows = $input.all().map((i) => i.json);\nconst now = Date.now();\n// Calendar days in Asia/Manila (UTC+8, no DST): a reply from last night is \"1d\", not \"today\".\nconst manilaDay = (t) => Math.floor((t + 8 * 3600000) / 86400000);\nconst age = (t) => {\n  if (!t) return '?';\n  const days = manilaDay(now) - manilaDay(t);\n  return days <= 0 ? 'today' : `${days}d`;\n};\n\nconst open = rows.filter((r) => !r.is_answered);\nconst repliedCount = rows.filter((r) => r.is_answered && (r.new_status || 'replied') === 'replied').length;\nconst doneCount = rows.filter((r) => r.is_answered && r.new_status === 'done').length;\nconst done = repliedCount + doneCount;\nif (!open.length) return [];\n\nconst lines = open.slice(0, MAX_LINES).map((r) => {\n  const who = String(r.employer || r.from || r.subject || '').trim();\n  const step = String(r.next_step ?? '').trim();\n  // application_id is the link (set by matching, or by hand); the label is display only.\n  const app = String(r.application_id || r.application || '').trim() ? '' : ' (no application)';\n  return `• ${String(r.category || 'reply').replace(/_/g, ' ')} – ${who} (${age(r.t)})${step ? `: ${step}` : ''}${app}`;\n});\nif (open.length > MAX_LINES) lines.push(`+${open.length - MAX_LINES} more`);\nconst notes = [];\nif (repliedCount) notes.push(`+${repliedCount} marked \"replied\"`);\nif (doneCount) notes.push(`+${doneCount} marked \"done\"`);\nif (notes.length) lines.push(`${notes.join(', ')} in the Sheet`);\nreturn [{ json: {\n  title: `${open.length} open job ${open.length === 1 ? 'reply' : 'replies'}`,\n  message: lines.join('\\n'),\n  count: open.length,\n  answered: done,\n} }];\n"
       },
       "id": "7e2a4b61-2c8f-4d2b-8b21-000000000008",
       "name": "Build digest",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1440,
+        2400,
         0
       ]
     },
@@ -168,7 +240,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        1680,
+        2640,
         0
       ]
     },
@@ -212,13 +284,13 @@
       "type": "n8n-nodes-base.filter",
       "typeVersion": 2.2,
       "position": [
-        1440,
+        2400,
         220
       ]
     },
     {
       "parameters": {
-        "url": "=https://gmail.googleapis.com/gmail/v1/users/me/messages/{{ $json.sent_message_id || 'none' }}?format=full&fields=id,snippet,payload",
+        "url": "={{ $json.sent_message_id ? 'https://gmail.googleapis.com/gmail/v1/users/me/messages/' + $json.sent_message_id + '?format=full&fields=id,snippet,payload' : 'https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=1&q=rfc822msgid:jrt-skip-none' }}",
         "authentication": "predefinedCredentialType",
         "nodeCredentialType": "gmailOAuth2",
         "options": {}
@@ -228,7 +300,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        1680,
+        2640,
         220
       ],
       "credentials": {
@@ -241,14 +313,14 @@
     },
     {
       "parameters": {
-        "jsCode": "// Morning digest, step 3b: pair each answered row with the fetched SENT message, extract your\n// reply text (quoted previous email stripped, capped at 500 chars), and prepare the Sheet update.\n// If fetching the sent message failed, status and replied_at are still updated with an empty my_reply.\nconst REPLY_LIMIT = 500;\nconst rows = $('Answered only').all().map((i) => i.json);\nconst sentMsgs = $input.all().map((i) => i.json);\n\nconst decodeB64Url = (data) => {\n  if (!data) return '';\n  const b64 = String(data).replace(/-/g, '+').replace(/_/g, '/');\n  if (typeof Buffer !== 'undefined') return Buffer.from(b64, 'base64').toString('utf8');\n  const bin = atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4));\n  return new TextDecoder('utf-8').decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)));\n};\n\nconst decodeEntities = (s) => String(s || '')\n  .replace(/&nbsp;/gi, ' ')\n  .replace(/&amp;/gi, '&')\n  .replace(/&lt;/gi, '<')\n  .replace(/&gt;/gi, '>')\n  .replace(/&quot;/gi, '\"')\n  .replace(/&#0*39;|&#x0*27;|&apos;/gi, \"'\")\n  .replace(/&#(\\d+);/g, (_, n) => String.fromCharCode(Number(n)))\n  .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));\n\nconst htmlToText = (html) => decodeEntities(\n  String(html || '')\n    .replace(/<(script|style)[\\s\\S]*?<\\/\\1>/gi, ' ')\n    .replace(/<div\\s+class=[\"']gmail_quote[\\s\\S]*$/i, '')\n    .replace(/<blockquote[\\s\\S]*?<\\/blockquote>/gi, ' ')\n    .replace(/<br\\s*\\/?>|<\\/(p|div|li|tr|h\\d)>/gi, '\\n')\n    .replace(/<[^>]+>/g, ' ')\n);\n\nconst findPart = (part, mime) => {\n  if (!part || part.filename) return '';\n  if (part.mimeType === mime && part.body?.data) return decodeB64Url(part.body.data);\n  for (const p of part.parts || []) {\n    const found = findPart(p, mime);\n    if (found) return found;\n  }\n  return '';\n};\n\nconst clean = (s) => String(s || '')\n  .replace(/\\r\\n?/g, '\\n')\n  .replace(/[ \\t]+/g, ' ')\n  .replace(/ ?\\n ?/g, '\\n')\n  .replace(/\\n{3,}/g, '\\n\\n')\n  .trim();\n\nconst stripQuoted = (text) => {\n  let s = String(text || '').replace(/\\r\\n?/g, '\\n');\n  const cuts = [\n    /\\n\\s*On [^\\n]{5,120}(?:\\n[^\\n]{0,120}){0,2}\\bwrote:\\s*(?:\\n|$)/,\n    /\\n\\s*-{2,}\\s*Original Message\\s*-{2,}\\s*(?:\\n|$)/i,\n    /\\n\\s*-{2,}\\s*Forwarded message\\s*-{2,}\\s*(?:\\n|$)/i,\n    /\\n\\s*From:\\s+[^\\n]+\\n\\s*(?:Sent|Date):\\s+[^\\n]+/i,\n  ];\n  for (const re of cuts) {\n    const m = s.match(re);\n    if (m) s = s.slice(0, m.index);\n  }\n  s = s.split('\\n').filter((line) => !/^\\s*>/.test(line)).join('\\n');\n  return clean(s);\n};\n\nconst cap = (s) => (s.length > REPLY_LIMIT ? `${s.slice(0, REPLY_LIMIT - 1).trimEnd()}…` : s);\n// Prevent Google Sheets (USER_ENTERED mode) from parsing replies starting with =, +, -, @ as formulas.\nconst safeCell = (s) => (/^[=+\\-@]/.test(s) ? `'${s}` : s);\n\nconst extractReply = (msg) => {\n  if (!msg || msg.error) return '';\n  const plain = findPart(msg.payload, 'text/plain');\n  const html = plain ? '' : findPart(msg.payload, 'text/html');\n  const raw = plain || htmlToText(html) || decodeEntities(msg.snippet || '');\n  const stripped = stripQuoted(raw);\n  const text = stripped || clean(raw);\n  return text ? safeCell(cap(text)) : '';\n};\n\nreturn rows.map((r, i) => ({\n  json: {\n    gmail_link: r.gmail_link,\n    status: 'replied',\n    replied_at: r.replied_at,\n    my_reply: extractReply(sentMsgs[i]),\n  },\n}));\n"
+        "jsCode": "// Morning digest, step 3b: pair each handled row with the fetched SENT message (or confirmation note),\n// extract your reply text (quoted previous email stripped, capped at 500 chars), and prepare the Sheet update.\n// If fetching the sent message failed, status and replied_at are still updated with an empty my_reply.\nconst REPLY_LIMIT = 500;\nconst rows = $('Answered only').all().map((i) => i.json);\nconst sentMsgs = $input.all().map((i) => i.json);\n\nconst decodeB64Url = (data) => {\n  if (!data) return '';\n  const b64 = String(data).replace(/-/g, '+').replace(/_/g, '/');\n  if (typeof Buffer !== 'undefined') return Buffer.from(b64, 'base64').toString('utf8');\n  const bin = atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4));\n  return new TextDecoder('utf-8').decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)));\n};\n\nconst decodeEntities = (s) => String(s || '')\n  .replace(/&nbsp;/gi, ' ')\n  .replace(/&amp;/gi, '&')\n  .replace(/&lt;/gi, '<')\n  .replace(/&gt;/gi, '>')\n  .replace(/&quot;/gi, '\"')\n  .replace(/&#0*39;|&#x0*27;|&apos;/gi, \"'\")\n  .replace(/&#(\\d+);/g, (_, n) => String.fromCharCode(Number(n)))\n  .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCharCode(parseInt(h, 16)));\n\nconst htmlToText = (html) => decodeEntities(\n  String(html || '')\n    .replace(/<(script|style)[\\s\\S]*?<\\/\\1>/gi, ' ')\n    .replace(/<div\\s+class=[\"']gmail_quote[\\s\\S]*$/i, '')\n    .replace(/<blockquote[\\s\\S]*?<\\/blockquote>/gi, ' ')\n    .replace(/<br\\s*\\/?>|<\\/(p|div|li|tr|h\\d)>/gi, '\\n')\n    .replace(/<[^>]+>/g, ' ')\n);\n\nconst findPart = (part, mime) => {\n  if (!part || part.filename) return '';\n  if (part.mimeType === mime && part.body?.data) return decodeB64Url(part.body.data);\n  for (const p of part.parts || []) {\n    const found = findPart(p, mime);\n    if (found) return found;\n  }\n  return '';\n};\n\nconst clean = (s) => String(s || '')\n  .replace(/\\r\\n?/g, '\\n')\n  .replace(/[ \\t]+/g, ' ')\n  .replace(/ ?\\n ?/g, '\\n')\n  .replace(/\\n{3,}/g, '\\n\\n')\n  .trim();\n\nconst stripQuoted = (text) => {\n  let s = String(text || '').replace(/\\r\\n?/g, '\\n');\n  const cuts = [\n    /\\n\\s*On [^\\n]{5,120}(?:\\n[^\\n]{0,120}){0,2}\\bwrote:\\s*(?:\\n|$)/,\n    /\\n\\s*-{2,}\\s*Original Message\\s*-{2,}\\s*(?:\\n|$)/i,\n    /\\n\\s*-{2,}\\s*Forwarded message\\s*-{2,}\\s*(?:\\n|$)/i,\n    /\\n\\s*From:\\s+[^\\n]+\\n\\s*(?:Sent|Date):\\s+[^\\n]+/i,\n  ];\n  for (const re of cuts) {\n    const m = s.match(re);\n    if (m) s = s.slice(0, m.index);\n  }\n  s = s.split('\\n').filter((line) => !/^\\s*>/.test(line)).join('\\n');\n  return clean(s);\n};\n\nconst cap = (s) => (s.length > REPLY_LIMIT ? `${s.slice(0, REPLY_LIMIT - 1).trimEnd()}…` : s);\n// Prevent Google Sheets (USER_ENTERED mode) from parsing replies starting with =, +, -, @ as formulas.\nconst safeCell = (s) => (/^[=+\\-@]/.test(s) ? `'${s}` : s);\n\nconst extractReply = (msg) => {\n  if (!msg || msg.error) return '';\n  const plain = findPart(msg.payload, 'text/plain');\n  const html = plain ? '' : findPart(msg.payload, 'text/html');\n  const raw = plain || htmlToText(html) || decodeEntities(msg.snippet || '');\n  const stripped = stripQuoted(raw);\n  const text = stripped || clean(raw);\n  return text ? safeCell(cap(text)) : '';\n};\n\nreturn rows.map((r, i) => {\n  const status = r.new_status || 'replied';\n  const note = r.confirmation_note ? safeCell(cap(clean(r.confirmation_note))) : '';\n  return {\n    json: {\n      gmail_link: r.gmail_link,\n      status,\n      replied_at: r.replied_at,\n      my_reply: status === 'done' ? note : extractReply(sentMsgs[i]),\n    },\n  };\n});\n"
       },
       "id": "7e2a4b61-2c8f-4d2b-8b21-000000000012",
       "name": "Format reply update",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1920,
+        2880,
         220
       ]
     },
@@ -320,7 +392,7 @@
       "type": "n8n-nodes-base.googleSheets",
       "typeVersion": 4.5,
       "position": [
-        2160,
+        3120,
         220
       ],
       "credentials": {
@@ -330,7 +402,29 @@
         }
       },
       "onError": "continueRegularOutput",
-      "notes": "Updates status, replied_at and my_reply on answered rows (matched by gmail_link)."
+      "notes": "Updates status, replied_at and my_reply on answered/confirmed rows (matched by gmail_link)."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:8765/file",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ event: 'answered', ...$json }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "7e2a4b61-2c8f-4d2b-8b21-000000000020",
+      "name": "File answer (bridge)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3120,
+        420
+      ],
+      "onError": "continueRegularOutput",
+      "notes": "Optional: tells the local program that you answered this reply (REPLY_SPOOL)."
     }
   ],
   "connections": {
@@ -404,6 +498,50 @@
       "main": [
         [
           {
+            "node": "Gmail: search follow-ups",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail: search follow-ups": {
+      "main": [
+        [
+          {
+            "node": "Expand follow-up candidates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Expand follow-up candidates": {
+      "main": [
+        [
+          {
+            "node": "Gmail: get candidate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail: get candidate": {
+      "main": [
+        [
+          {
+            "node": "Resolve follow-ups",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resolve follow-ups": {
+      "main": [
+        [
+          {
             "node": "Build digest",
             "type": "main",
             "index": 0
@@ -454,6 +592,11 @@
         [
           {
             "node": "Mark replied in Sheet",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "File answer (bridge)",
             "type": "main",
             "index": 0
           }

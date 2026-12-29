@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """Offline tests for scripts/classify_bridge.py (no CLI calls): python3 scripts/test_bridge.py"""
 import json
+import socket
+import subprocess
 import sys
+import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -100,6 +104,86 @@ class Http(unittest.TestCase):
                 body = json.load(r)
         self.assertTrue(body["ok"])
         self.assertEqual(body["cli"], "agy")
+
+
+class Restart(unittest.TestCase):
+    def test_a_stop_lets_the_running_classification_finish(self):
+        code = ("import sys, time; sys.path.insert(0, sys.argv[1]); import classify_bridge as b\n"
+                "b.classify = lambda *a: (print('busy', flush=True), time.sleep(1), {'category': 'offer'})[2]\n"
+                "s = b.Server(('127.0.0.1', 0), b.Handler); print(s.server_port, flush=True); b.serve(s)")
+        p = subprocess.Popen([sys.executable, "-c", code, str(Path(__file__).resolve().parent)],
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        self.addCleanup(p.stdout.close)
+        url, got = f"http://127.0.0.1:{p.stdout.readline().strip()}/classify", []
+        t = threading.Thread(target=lambda: got.append(json.load(urllib.request.urlopen(url, data=b"{}", timeout=10))))
+        t.start()
+        self.assertEqual(p.stdout.readline().strip(), "busy")
+        idle = socket.create_connection(("127.0.0.1", int(url.split(":")[2].split("/")[0])))  # sends nothing
+        self.addCleanup(idle.close)
+        p.terminate()
+        time.sleep(0.3)
+        late = json.load(urllib.request.urlopen(url, data=b"{}", timeout=10))  # arrives during the restart
+        t.join()
+        self.assertEqual((got, late, p.wait(timeout=5)), ([{"category": "offer"}], {"category": "offer"}, 0))
+
+
+class ApiVersion(unittest.TestCase):
+    def test_the_api_key_workflow_matches_the_live_one(self):
+        import build_api_workflow as api
+        text = api.build()
+        self.assertEqual(api.TARGET.read_text(), text, "run scripts/build_api_workflow.py")
+        for left_out in (*api.BRIDGE_ONLY, api.CLASSIFY, "host.docker.internal"):
+            self.assertNotIn(left_out, text)
+        wf = json.loads(text)
+        names = {n["name"] for n in wf["nodes"]}
+        self.assertEqual({t["node"] for c in wf["connections"].values() for kind in c.values() for b in kind for t in b} - names, set())
+
+
+class LocalProgram(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), bridge.Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+    def call(self, path, data=None):
+        url = f"http://127.0.0.1:{self.server.server_port}{path}"
+        body = None if data is None else json.dumps(data).encode()
+        return json.loads(urllib.request.urlopen(urllib.request.Request(url, data=body), timeout=5).read())
+
+    def test_off_by_default(self):
+        with mock.patch.dict("os.environ", {"REPLY_SPOOL": "", "APPLICATIONS_FILE": ""}):
+            self.assertEqual(self.call("/file", {"event": "reply"}), {"filed": False})
+            self.assertEqual(self.call("/applications"), [])
+
+    def test_reply_is_dropped_as_one_complete_file(self):
+        with mock.patch.dict("os.environ", {"REPLY_SPOOL": str(self.root / "inbox")}):
+            self.assertEqual(self.call("/file", {"event": "reply", "body": "Hé"}), {"filed": True})
+        files = list((self.root / "inbox").iterdir())
+        self.assertEqual([json.loads(f.read_text()) for f in files], [{"event": "reply", "body": "Hé"}])
+
+    def test_applications_list_and_a_broken_one(self):
+        f = self.root / "apps.json"
+        f.write_text('[{"id": "x", "Company": "Brightloop Labs"}, "junk"]')
+        with mock.patch.dict("os.environ", {"APPLICATIONS_FILE": str(f)}):
+            self.assertEqual(self.call("/applications"), [{"id": "x", "Company": "Brightloop Labs"}])
+            f.write_text("not json")
+            self.assertEqual(self.call("/applications"), [])
+
+    def test_letters_and_a_broken_file(self):
+        with mock.patch.dict("os.environ", {"LETTERS_FILE": ""}):
+            self.assertEqual(self.call("/letters"), [])
+        f = self.root / "letters.json"
+        f.write_text('[{"application_id": "x", "letter": "Hello"}]')
+        with mock.patch.dict("os.environ", {"LETTERS_FILE": str(f)}):
+            self.assertEqual(self.call("/letters"), [{"application_id": "x", "letter": "Hello"}])
+            f.write_text("not json")
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                self.call("/letters")
+            self.assertEqual(e.exception.code, 500)
 
 
 if __name__ == "__main__":

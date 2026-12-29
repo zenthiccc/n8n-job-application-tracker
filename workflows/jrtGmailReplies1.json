@@ -1,6 +1,6 @@
 {
   "id": "jrtGmailReplies1",
-  "name": "Job Reply Tracker",
+  "name": "Job Application Tracker – replies",
   "description": null,
   "active": false,
   "isArchived": false,
@@ -70,7 +70,10 @@
         0
       ],
       "onError": "continueRegularOutput",
-      "notes": "Continues on error: a failed classification still reaches the Sheet and the phone as \"unclassified\", so no reply is lost."
+      "notes": "Continues on error: a failed classification still reaches the Sheet and the phone as \"unclassified\", so no reply is lost. Retries first, so a bridge restart (a second or two) loses nothing.",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
     },
     {
       "parameters": {
@@ -155,7 +158,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// Link each job reply to the application it answers (PLAN.md milestone 5 -> Matching).\n// Replies come from \"Collect reply\"; applications from the Sheet's Applications tab (read once).\n// First rule that hits wins:\n//   1. sender address (Reply-To for onlinejobs.ph relays) = Contact email\n//   2. same company domain as Contact email or Job link (free mail and job boards ignored)\n//   3. Company name matches the bridge's employer, or appears in the subject\n//   4. Role appears in the subject (onlinejobs.ph subjects are \"<job title> - <your name>\")\n// Rules 1-2 pick the latest application (highest row: form rows are only appended) on a tie;\n// rules 3-4 need exactly one candidate.\nconst FREE_MAIL = new Set(['gmail.com', 'googlemail.com', 'yahoo.com', 'ymail.com', 'outlook.com', 'hotmail.com',\n  'live.com', 'msn.com', 'icloud.com', 'me.com', 'aol.com', 'proton.me', 'protonmail.com', 'gmx.com', 'zoho.com']);\nconst JOB_BOARDS = new Set(['onlinejobs.ph', 'linkedin.com', 'indeed.com', 'jobstreet.com', 'jobstreet.com.ph',\n  'glassdoor.com', 'upwork.com', 'kalibrr.com', 'greenhouse.io', 'lever.co', 'workable.com', 'smartrecruiters.com',\n  'myworkdayjobs.com', 'ashbyhq.com', 'bamboohr.com', 'breezy.hr', 'recruitee.com', 'google.com', 'forms.gle']);\n// Suffixes under which the company is one label further left (also the reserved example.* domains used in samples/).\nconst SUFFIXES = /^(com|co|org|net|gov|edu|ac)\\.[a-z]{2}$|^example\\.(com|org|net)$/;\n\nconst lower = (s) => String(s ?? '').trim().toLowerCase();\nconst emailIn = (s) => (lower(s).match(/[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}/) || [''])[0];\nconst domainOf = (s) => {\n  const t = lower(s);\n  if (!t) return '';\n  const host = t.includes('@') && !t.includes('/') ? t.split('@').pop() : ((t.match(/^(?:[a-z]+:\\/\\/)?([^/?#:@\\s]+)/) || [])[1] || '');\n  const parts = host.replace(/^www\\./, '').split('.').filter(Boolean);\n  if (parts.length < 2) return '';\n  const n = parts.length >= 3 && SUFFIXES.test(parts.slice(-2).join('.')) ? 3 : 2;\n  return parts.slice(-n).join('.');\n};\nconst usableDomain = (d) => d && !FREE_MAIL.has(d) && !JOB_BOARDS.has(d);\nconst norm = (s) => lower(s).normalize('NFKD').replace(/[̀-ͯ]/g, '')\n  .replace(/[^a-z0-9]+/g, ' ')\n  .replace(/\\b(inc|llc|ltd|corp|corporation|co|company|limited|plc|gmbh|pte|pty|the)\\b/g, ' ')\n  .replace(/\\s+/g, ' ').trim();\nconst hasPhrase = (hay, needle) => needle.length >= 3 && ` ${hay} `.includes(` ${needle} `);\n\nconst apps = $input.all().map((i) => i.json)\n  .filter((a) => a && !a.error && String(a.id ?? '').trim() && (a.Company || a.Role))\n  .map((a) => ({\n    id: String(a.id).trim(),\n    label: [a.Company, a.Role].map((s) => String(s ?? '').trim()).filter(Boolean).join(' – '),\n    email: emailIn(a['Contact email']),\n    domains: [domainOf(emailIn(a['Contact email'])), domainOf(a['Job link'])].filter(usableDomain),\n    company: norm(a.Company),\n    role: norm(a.Role),\n    row: Number(a.row_number) || 0,\n  }));\nconst latest = (list) => [...list].sort((x, y) => y.row - x.row)[0];\n\nconst match = (r) => {\n  const address = emailIn(r.from_address === 'support@onlinejobs.ph' && r.reply_to ? r.reply_to : r.sender) || emailIn(r.from_address);\n  const byEmail = apps.filter((a) => address && a.email === address);\n  if (byEmail.length) return latest(byEmail);\n  const domain = domainOf(address);\n  const byDomain = usableDomain(domain) ? apps.filter((a) => a.domains.includes(domain)) : [];\n  if (byDomain.length) return latest(byDomain);\n  const employer = norm(r.employer);\n  const subject = norm(r.subject);\n  const byCompany = apps.filter((a) => a.company.length >= 3 && (\n    (employer && (employer === a.company || hasPhrase(employer, a.company) || hasPhrase(a.company, employer)))\n    || hasPhrase(subject, a.company)));\n  if (byCompany.length === 1) return byCompany[0];\n  if (byCompany.length > 1) return null;\n  const byRole = apps.filter((a) => a.role.length >= 3 && hasPhrase(subject, a.role));\n  return byRole.length === 1 ? byRole[0] : null;\n};\n\nreturn $('Collect reply').all().map((item) => {\n  const app = match(item.json);\n  return { json: { ...item.json, application: app ? app.label : '', application_id: app ? app.id : '' } };\n});\n"
+        "jsCode": "// Link each job reply to the application it answers (PLAN.md milestone 5 -> Matching).\n// Replies come from \"Collect reply\"; applications from the Sheet's Applications tab (read once).\n// First rule that hits wins:\n//   1. sender address (Reply-To for onlinejobs.ph relays) = Contact email\n//   2. same company domain as Contact email or Job link (free mail and job boards ignored)\n//   3. Company name matches the bridge's employer, or appears in the subject\n//   4. Role appears in the subject (onlinejobs.ph subjects are \"<job title> - <your name>\")\n// Rules 1-2 pick the latest application (highest row: form rows are only appended) on a tie;\n// rules 3-4 need exactly one candidate.\nconst FREE_MAIL = new Set(['gmail.com', 'googlemail.com', 'yahoo.com', 'ymail.com', 'outlook.com', 'hotmail.com',\n  'live.com', 'msn.com', 'icloud.com', 'me.com', 'aol.com', 'proton.me', 'protonmail.com', 'gmx.com', 'zoho.com']);\nconst JOB_BOARDS = new Set(['onlinejobs.ph', 'linkedin.com', 'indeed.com', 'jobstreet.com', 'jobstreet.com.ph',\n  'glassdoor.com', 'upwork.com', 'kalibrr.com', 'greenhouse.io', 'lever.co', 'workable.com', 'smartrecruiters.com',\n  'myworkdayjobs.com', 'ashbyhq.com', 'bamboohr.com', 'breezy.hr', 'recruitee.com', 'google.com', 'forms.gle']);\n// Suffixes under which the company is one label further left (also the reserved example.* domains used in samples/).\nconst SUFFIXES = /^(com|co|org|net|gov|edu|ac)\\.[a-z]{2}$|^example\\.(com|org|net)$/;\n\nconst lower = (s) => String(s ?? '').trim().toLowerCase();\nconst emailIn = (s) => (lower(s).match(/[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}/) || [''])[0];\nconst domainOf = (s) => {\n  const t = lower(s);\n  if (!t) return '';\n  const host = t.includes('@') && !t.includes('/') ? t.split('@').pop() : ((t.match(/^(?:[a-z]+:\\/\\/)?([^/?#:@\\s]+)/) || [])[1] || '');\n  const parts = host.replace(/^www\\./, '').split('.').filter(Boolean);\n  if (parts.length < 2) return '';\n  const n = parts.length >= 3 && SUFFIXES.test(parts.slice(-2).join('.')) ? 3 : 2;\n  return parts.slice(-n).join('.');\n};\nconst usableDomain = (d) => d && !FREE_MAIL.has(d) && !JOB_BOARDS.has(d);\nconst norm = (s) => lower(s).normalize('NFKD').replace(/[̀-ͯ]/g, '')\n  .replace(/[^a-z0-9]+/g, ' ')\n  .replace(/\\b(inc|llc|ltd|corp|corporation|co|company|limited|plc|gmbh|pte|pty|the)\\b/g, ' ')\n  .replace(/\\s+/g, ' ').trim();\nconst hasPhrase = (hay, needle) => needle.length >= 3 && ` ${hay} `.includes(` ${needle} `);\n\nconst parse = (rows) => rows\n  .filter((a) => a && !a.error && String(a.id ?? '').trim() && (a.Company || a.Role))\n  .map((a) => ({\n    id: String(a.id).trim(),\n    label: [a.Company, a.Role].map((s) => String(s ?? '').trim()).filter(Boolean).join(' – '),\n    email: emailIn(a['Contact email']),\n    domains: [domainOf(emailIn(a['Contact email'])), domainOf(a['Job link'])].filter(usableDomain),\n    company: norm(a.Company),\n    role: norm(a.Role),\n    row: Number(a.row_number) || 0,\n  }));\nconst sheetApps = parse($input.all().map((i) => i.json));\n// Applications kept outside the Sheet (bridge GET /applications). Used only when the Sheet has no match,\n// so an application listed in both places is not ambiguous.\nconst localApps = parse($('Get local applications').all().map((i) => i.json));\nconst latest = (list) => [...list].sort((x, y) => y.row - x.row)[0];\n\nconst match = (r, apps) => {\n  const address = emailIn(r.from_address === 'support@onlinejobs.ph' && r.reply_to ? r.reply_to : r.sender) || emailIn(r.from_address);\n  const byEmail = apps.filter((a) => address && a.email === address);\n  if (byEmail.length) return latest(byEmail);\n  const domain = domainOf(address);\n  const byDomain = usableDomain(domain) ? apps.filter((a) => a.domains.includes(domain)) : [];\n  if (byDomain.length) return latest(byDomain);\n  const employer = norm(r.employer);\n  const subject = norm(r.subject);\n  const byCompany = apps.filter((a) => a.company.length >= 3 && (\n    (employer && (employer === a.company || hasPhrase(employer, a.company) || hasPhrase(a.company, employer)))\n    || hasPhrase(subject, a.company)));\n  if (byCompany.length === 1) return byCompany[0];\n  if (byCompany.length > 1) return null;\n  const byRole = apps.filter((a) => a.role.length >= 3 && hasPhrase(subject, a.role));\n  return byRole.length === 1 ? byRole[0] : null;\n};\n\nreturn $('Collect reply').all().map((item) => {\n  const app = match(item.json, sheetApps) || match(item.json, localApps);\n  return { json: { ...item.json, application: app ? app.label : '', application_id: app ? app.id : '' } };\n});\n"
       },
       "id": "6d1f3a52-1b7e-4c1e-9a10-000000000009",
       "name": "Match application",
@@ -342,6 +345,48 @@
         1920,
         0
       ]
+    },
+    {
+      "parameters": {
+        "url": "http://host.docker.internal:8765/applications",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "6d1f3a52-1b7e-4c1e-9a10-000000000010",
+      "name": "Get local applications",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1080,
+        220
+      ],
+      "onError": "continueRegularOutput",
+      "notes": "Optional second list of applications, served by the bridge from APPLICATIONS_FILE. Empty when unset.",
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:8765/file",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ event: 'reply', ...$json, body: $('Normalize + filter').all().find((m) => m.json.message_id === $json.message_id)?.json.body ?? '' }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "6d1f3a52-1b7e-4c1e-9a10-000000000011",
+      "name": "File reply (bridge)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1680,
+        220
+      ],
+      "onError": "continueRegularOutput",
+      "notes": "Optional: hands the reply to a local program through REPLY_SPOOL. Does nothing when that is unset."
     }
   ],
   "connections": {
@@ -393,7 +438,7 @@
       "main": [
         [
           {
-            "node": "Get applications",
+            "node": "Get local applications",
             "type": "main",
             "index": 0
           }
@@ -418,6 +463,11 @@
             "node": "Append to Sheet",
             "type": "main",
             "index": 0
+          },
+          {
+            "node": "File reply (bridge)",
+            "type": "main",
+            "index": 0
           }
         ]
       ]
@@ -427,6 +477,17 @@
         [
           {
             "node": "Push to phone (ntfy)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get local applications": {
+      "main": [
+        [
+          {
+            "node": "Get applications",
             "type": "main",
             "index": 0
           }

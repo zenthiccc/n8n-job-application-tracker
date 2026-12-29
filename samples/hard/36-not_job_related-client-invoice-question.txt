@@ -1,0 +1,6 @@
+From: Accounts <accounts@existingclient.example.com>
+Subject: Question about invoice 1042
+
+Hi Alex, for invoice 1042, was the 6 hours on 3 December for the sync fix? Once you confirm I'll pay it today.
+
+Accounts

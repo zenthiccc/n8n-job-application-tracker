@@ -1,0 +1,8 @@
+From: Learning Team <learning@mycompany.example.com>
+Subject: Reminder: annual skills assessment due
+
+Hi all,
+
+The yearly security skills assessment is due on Friday. It takes 30 minutes. Your manager will see who has completed it.
+
+Learning Team

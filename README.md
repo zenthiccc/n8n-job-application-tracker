@@ -1,8 +1,8 @@
-# Job Reply Tracker
+# Job Application Tracker
 
-**An AI-assisted inbox triage pipeline for a job search.** A self-hosted [n8n](https://n8n.io) workflow watches Gmail for replies to job applications, has an LLM classify and summarise each one, links it to the application it answers, logs it to Google Sheets and pushes it to my phone. Every morning at 8 it sends a digest of the replies I haven't dealt with yet.
+**An AI-assisted tracker for a job search: what I sent, what came back and what needs an answer.** A self-hosted [n8n](https://n8n.io) workflow watches Gmail for replies to job applications, has an LLM classify and summarise each one, links it to the application it answers, logs it to Google Sheets and pushes it to my phone. Every morning at 8 it sends a digest of the replies I haven't dealt with yet. The same Sheet holds the letters I sent and shows how far applications get, from sent to offer.
 
-> **In daily use since December 2026.** 10/10 on the labelled sample set · read-only Gmail access · no API keys or per-call AI costs · 33 offline tests.
+> **In daily use since December 2026.** 50/50 on a hard labelled test set · read-only Gmail access · no API key needed · 63 offline tests.
 
 **Jump to:** [Architecture](#architecture) · [Setup](#setup) · [Day-to-day use](#day-to-day-use) · [Troubleshooting](#troubleshooting) · [Privacy and security](#privacy-and-security)
 
@@ -13,17 +13,17 @@
 | | |
 |---|---|
 | **Problem** | Replies to applications (interview invites, screening questions, test tasks, rejections, offers) arrive mixed in with newsletters, job alerts and receipts, some relayed through onlinejobs.ph. Deadlines in them are easy to miss. |
-| **Solution** | An event-driven pipeline: Gmail → filter → LLM classification with a fixed JSON schema → deterministic matching to an applications log → Google Sheet + phone notification, plus a scheduled daily digest. |
-| **What it shows** | Workflow automation in n8n · LLM integration with structured output and prompt-injection hardening · OAuth scope minimisation · data modelling in Google Sheets and Forms · testing low-code logic outside the tool · privacy-first handling of real personal data. |
+| **Solution** | An event-driven pipeline: Gmail → filter → LLM classification with a fixed JSON schema → deterministic matching to an applications log → Google Sheet + phone notification, plus a scheduled daily digest and an hourly sync of letters and stats. |
+| **What it shows** | Workflow automation in n8n · LLM integration with structured output and prompt-injection hardening · evaluation on a labelled test set · OAuth scope minimisation · data modelling in Google Sheets and Forms · testing low-code logic outside the tool · privacy-first handling of real personal data. |
 
 ## Tech stack
 
 | Layer | Technology | Role |
 |---|---|---|
-| Orchestration | **n8n 3.5** (self-hosted), **Docker Compose** | Two workflows: the reply pipeline (Gmail Trigger, polling every minute) and the 08:00 digest (Schedule Trigger) |
+| Orchestration | **n8n 3.5** (self-hosted), **Docker Compose** | Three workflows: the reply pipeline (Gmail Trigger, polling every minute), the 08:00 digest and the hourly letters and stats sync (Schedule Triggers) |
 | AI classification | **Antigravity CLI** (`agy -p`, headless, default) or **Claude Code CLI** (`claude -p`) | Sorts each email into 7 categories and extracts employer, summary and next step as JSON |
 | AI bridge | **Python 3** (standard library only), **macOS launchd** | A local HTTP service (`127.0.0.1:8765`) that n8n calls, so the CLI can use the host's subscription login |
-| Data | **Google Sheets** (Replies, Applications), **Google Forms** | Reply log, application log, `ARRAYFORMULA` columns for ids, reply counts and last reply |
+| Data | **Google Sheets** (Replies, Applications, Letters, Stats), **Google Forms** | Reply log, application log, sent letters, job search stats, `ARRAYFORMULA` columns for ids, reply counts and last reply |
 | Email | **Gmail API** via OAuth 2.0, `gmail.readonly` scope only | Source of replies; the workflow can't send, label or delete mail |
 | Notifications | **ntfy** (ntfy.sh + phone app) | Per-reply push and the morning digest |
 | Logic and tests | **JavaScript** (n8n Code nodes), **Node.js** (`node:assert`, no packages), **Python `unittest`**, **Bash** | Normalising, matching and digest code, run offline against synthetic data straight from the workflow JSON |
@@ -44,6 +44,7 @@ flowchart TB
         subgraph Docker["Docker · n8n"]
             Reply["Reply workflow"]
             Digest["Digest workflow"]
+            Letters["Letters + stats workflow"]
         end
         Bridge["Classify bridge<br/>Python"]
         CLI["agy -p"]
@@ -63,6 +64,8 @@ flowchart TB
     Sheet -- "open replies<br/>08:00" --> Digest
     Gmail -- "your replies?<br/>(read-only)" --> Digest
     Digest -- "mark replied" --> Sheet
+    Bridge -- "sent letters" --> Letters
+    Letters <-- "letters, stats<br/>hourly" --> Sheet
     Reply -- "push" --> Ntfy
     Digest -- "digest" --> Ntfy
     Ntfy --> Phone
@@ -99,12 +102,13 @@ sequenceDiagram
 
 ## Key design decisions
 
-- **LLM through a local bridge instead of an API node.** The headless CLI runs on an existing Claude (or Google) subscription, so there are no API keys and no per-call cost. n8n runs in Docker and can't use the host's CLI login, so a small standard-library Python service on the host does the call. Swapping in n8n's Text Classifier node with an API key is a one-node change (see below).
+- **LLM through a local bridge instead of an API node.** The headless CLI runs on an existing Claude (or Google) subscription, so there are no API keys and no per-call cost. n8n runs in Docker and can't use the host's CLI login, so a small standard-library Python service on the host does the call. A second version with n8n's own AI nodes and an API key is included (see below).
 - **Structured output, untrusted input.** Email text is treated as data: the CLI runs with all tools disabled (`claude --tools ""`) or in plan mode (`agy`), in an empty temporary folder, and the bridge only passes on JSON that matches a fixed schema. n8n never executes model output.
 - **Deterministic matching, not AI matching.** Replies are linked to applications by ordered, explainable rules (contact email, company domain, company name, role in the subject). Ambiguous matches are left empty rather than guessed, and the digest flags them.
 - **Least privilege.** Gmail access is limited to `gmail.readonly`; the Google client runs in Google's Personal mode (one account, no unverified-app screen, no 7-day token expiry). Secrets (ntfy topic, Sheet ID) live in `.env` and reach the workflow through `$env`, so the exported JSON is safe to commit.
 - **Fail-safe defaults.** If classification fails, the reply is still logged and pushed as `unclassified`; if the Applications tab can't be read, replies are logged unmatched. Restarts never re-send old mail: the trigger keeps a cursor of the last message it handled.
 - **Testable low-code.** `scripts/test_workflows.mjs` pulls the JavaScript out of the workflow JSON and runs it against synthetic replies and applications, so the matching, fallback and digest logic is tested without n8n running. `scripts/test_bridge.py` covers the bridge's parsing, prompt fencing, retry and HTTP errors without calling a CLI.
+- **Measured, not assumed.** The classifier is scored on 50 synthetic emails written to be easy to get wrong ([results](samples/hard/RESULTS.md)), so a prompt or model change can be compared before it goes live.
 
 ## Screenshots
 
@@ -135,15 +139,39 @@ sequenceDiagram
 
 A second workflow, **morning digest**, runs at 08:00 (Asia/Manila). It reads the Replies tab, looks up each reply still at status `new` in Gmail to check whether you've already answered in the same thread, updates answered rows in the Sheet (`status` → `replied`, plus `replied_at` and your quote-stripped `my_reply`), and pushes one notification listing the unanswered ones, oldest first, with their age, next step and "(no application)" where none matched; tapping it opens the Sheet. You can still change a reply's `status` by hand (`done`, `waiting`…) to drop it from the digest. Nothing open means no push (answered rows are still updated in the Sheet).
 
+A third workflow, **letters and stats**, runs every hour and fills two tabs:
+
+- **Letters**: one row per sent application, with the full letter, its match level, pay, job link, and the number and kind of replies it got. Letters come from a local JSON file (`LETTERS_FILE`, below) and are written as plain values, so a letter can't turn into a formula. Only new and changed rows are written, and columns you add yourself are left alone.
+- **Stats**: applications → replied → interviews → offers, with rates and the median days to the first reply, in total and by source, match level and month sent. An application counts once per stage, however many emails it got. The row **Replies without an application** counts the replies that aren't linked to one: they are missing from the rates until you fill in their `application_id`. With few applications the rates jump around, so read the counts first.
+
 You log applications with a Google Form ("Job application log") whose answers land in the **Applications** tab. Formulas there show each application's `id`, how many `replies` it has and its `last_reply`. n8n only reads that tab, never writes to it.
 
 Categories: `interview`, `screening_question`, `test_task`, `rejection`, `offer`, `other_job_reply`, plus `unclassified` when classification failed.
+
+### Optional: hand replies to a local program
+
+The Sheet and the push work on their own. To do more with a reply on the host (file it, draft an answer), set these in `.env` and restart the bridge:
+
+- `REPLY_SPOOL`: a folder. **File reply (bridge)** sends each job reply to `POST /file`, and the bridge drops it there as one JSON file, `{"event": "reply", ...}` with the email text. When the digest sees that you answered, **File answer (bridge)** adds `{"event": "answered", "gmail_link", "replied_at", "my_reply"}`. Point a watcher at the folder (on macOS, a launchd job with `QueueDirectories`).
+- `APPLICATIONS_FILE`: a JSON list of applications with the Applications tab's columns. **Get local applications** reads it through `GET /applications`, and **Match application** uses it when the Sheet has no match, so applications you track elsewhere don't need a Form entry.
+
+- `LETTERS_FILE`: a JSON list of sent applications for the **Letters** and **Stats** tabs, served through `GET /letters`: `[{"application_id", "sent_on": "2026-12-01", "company", "role", "match", "pay", "job_link", "letter", "check", "replies": [{"date", "category"}]}]`. `check` is a free note, such as "no sent date". Without this file, Letters stays empty and Stats uses the Form's applications.
+
+All are off when empty. The two reply nodes continue on error, so a missing program never loses a reply; the letters sync stops on an error instead, so good numbers aren't overwritten with zeros. The email text goes only to the bridge on the same machine, never to the Sheet.
 
 ### Why a bridge instead of an n8n AI node
 
 The classification runs on your existing Claude or Google subscription through the logged-in CLI, so there's no API key and no per-call cost. n8n runs in Docker and can't use the CLI logins on the host, so the bridge sits on the host, listens on `127.0.0.1:8765` and n8n calls it at `http://host.docker.internal:8765/classify`.
 
-To use an API key instead, replace the **Classify (bridge)** node with n8n's **Text Classifier** (or **Information Extractor**) node and a chat-model sub-node (Anthropic, OpenAI, Gemini…). Downstream nodes only need `category`, `employer`, `summary` and `next_step`.
+### API-key version, without the bridge
+
+[`workflows/api-key/jrtGmailRepliesApi1.json`](workflows/api-key/jrtGmailRepliesApi1.json) is the same reply workflow with n8n's **Basic LLM Chain**, **Anthropic Chat Model** and **Structured Output Parser** in place of the bridge. It needs an Anthropic API key and nothing on the host, so it's the quicker one to try:
+
+```sh
+docker exec -u node n8n n8n import:workflow --input=/home/node/workflows/api-key/jrtGmailRepliesApi1.json
+```
+
+Pick your Anthropic, Gmail and Google Sheets credentials in it, and publish this one **or** the bridge version, not both: each would log every reply. The model is `claude-opus-5-6` at low effort, billed per email and kept by Anthropic for 30 days; choose a cheaper model in the node, or swap in another provider's chat model node. An answer that doesn't fit the schema is logged as `unclassified`, as with the bridge. The file is generated from the live workflow and the bridge's prompt, and a test fails if they drift apart. It was tested in n8n 3.5.6 against a stand-in for the Anthropic API, not yet with a real key.
 
 ### Accuracy
 
@@ -162,7 +190,7 @@ On the 10 made-up emails in [`samples/`](samples/) (one per category, plus 4 tha
 ### 1. Configure
 
 ```sh
-git clone <this repo> && cd Job-Reply-Tracker
+git clone https://github.com/zenthiccc/n8n-job-application-tracker.git && cd n8n-job-application-tracker
 cp .env.example .env
 # Give the push topic a hard-to-guess name: anyone who knows it can send you notifications or read them.
 sed -i '' "s/^NTFY_TOPIC=.*/NTFY_TOPIC=jrt-$(openssl rand -hex 12)/" .env
@@ -213,7 +241,7 @@ Do this twice in n8n (**Overview → Credentials → Create credential**), once 
 
 ### 6. Create the Sheet and the application Form
 
-1. Create a Google Sheet, for example "Job replies", and rename its first tab to **Replies**.
+1. Create a Google Sheet, for example "Job applications", and rename its first tab to **Replies**.
 2. Copy this line and paste it into cell A1 of **Replies** (pasting splits it into 14 columns; typing it doesn't):
 
    ```
@@ -234,9 +262,20 @@ Do this twice in n8n (**Overview → Credentials → Create credential**), once 
    - I1: `=ARRAYFORMULA(IF(ROW(H:H)=1,"replies",IF(H:H="",,COUNTIF(Replies!L:L,H:H))))`
    - J1: `=ARRAYFORMULA(IF(ROW(H:H)=1,"last_reply",IF(H:H="",,IFERROR(VLOOKUP(H:H,SORT({Replies!L2:L,Replies!E2:E&" ("&TEXT(Replies!A2:A,"yyyy-mm-dd")&")",ROW(Replies!L2:L)},3,FALSE),2,FALSE),""))))`
    - K1: `status` (yours to fill in by hand)
-7. **Publish** the Form. Under **Manage**, set **Responder view** to **Restricted** if only you should be able to fill it in. Add the responder link to your phone's home screen.
-8. Copy the Sheet's ID from its URL (between `/d/` and `/edit`) into `JRT_SHEET_ID=` in `.env`.
-9. Restart n8n so it picks up the ID: `docker compose up -d`.
+7. Add two more tabs, **Letters** and **Stats**, and paste these headers into A1 of each:
+
+   ```
+   sent_on	company	role	match	pay	letter	replies	last_reply	check	job_link	application_id
+   ```
+
+   ```
+   group	section	applications	replied	interviews	offers	rejections	reply_rate	interview_rate	offer_rate	median_days_to_reply
+   ```
+
+   Set the text to clip (**Format → Wrapping → Clip**) so long letters stay on one line, and format the three rate columns as percent.
+8. **Publish** the Form. Under **Manage**, set **Responder view** to **Restricted** if only you should be able to fill it in. Add the responder link to your phone's home screen.
+9. Copy the Sheet's ID from its URL (between `/d/` and `/edit`) into `JRT_SHEET_ID=` in `.env`.
+10. Restart n8n so it picks up the ID: `docker compose up -d`.
 
 ### 7. Import and publish the workflows
 
@@ -244,10 +283,11 @@ Do this twice in n8n (**Overview → Credentials → Create credential**), once 
 docker exec -u node n8n n8n import:workflow --separate --input=/home/node/workflows/
 ```
 
-This imports **Job Reply Tracker** and **Job Reply Tracker – morning digest**. In each, pick your credentials (the IDs in the JSON are from the original install), then save and **Publish**:
+This imports the three **Job Application Tracker** workflows: **replies**, **morning digest** and **letters and stats**. In each, pick your credentials (the IDs in the JSON are from the original install), then save and **Publish**:
 
-- **Job Reply Tracker:** Gmail in **Gmail Trigger**; Google Sheets in **Get applications** and **Append to Sheet**.
+- **Replies:** Gmail in **Gmail Trigger**; Google Sheets in **Get applications** and **Append to Sheet**.
 - **Morning digest:** Google Sheets in **Read replies** and **Mark replied in Sheet**; Gmail in **Gmail: find thread**, **Gmail: thread messages** and **Gmail: get my reply**.
+- **Letters and stats:** Google Sheets in the four **Read …** nodes, **Save letters** and **Save stats**.
 
 ### 8. Subscribe on your phone
 
@@ -267,9 +307,9 @@ To test the matching, first submit a made-up application through the Form (compa
 docker exec -e N8N_RUNNERS_BROKER_PORT=5690 -u node n8n n8n execute --id=jrtMorningDigest1
 ```
 
-(The separate broker port avoids clashing with the running n8n.)
+(The separate broker port avoids clashing with the running n8n.) The same command with `--id=jrtLettersStats1` runs the letters and stats sync.
 
-Offline tests, no packages needed: `node scripts/test_workflows.mjs` (Node 18+) runs the Code nodes straight from the workflow JSON; `python3 scripts/test_bridge.py` tests the bridge without calling a CLI.
+Offline tests, no packages needed: `node scripts/test_workflows.mjs` (Node 18+) runs the Code nodes straight from the workflow JSON; `python3 scripts/test_bridge.py` tests the bridge without calling a CLI; `python3 scripts/test_eval.py` checks the test emails and their scoring.
 
 ## Day-to-day use
 
@@ -303,7 +343,7 @@ Within about a minute you get a push, for example:
 
 ### 3. The morning digest
 
-At 08:00 one push lists every reply still at status `new`, oldest first, with its age and next step, for example `• test task – Quillstack (3d): Send the Loom walkthrough by Fri (no application)`. Tapping it opens the Sheet. Any reply you've already answered from this Gmail account in the same thread is automatically updated in the Sheet (`status` → `replied`, `replied_at`, and `my_reply` with the quoted previous email stripped), left out of the open list, and counted on a last line such as `+2 marked "replied" in the Sheet`. A reply sent from another address or in a new thread isn't detected. You can still change `status` by hand (`done`, `waiting`…) at any time. No open replies, no push.
+At 08:00 one push lists every reply still at status `new`, oldest first, with its age and next step, for example `• test task – Quillstack (3d): Send the Loom walkthrough by Fri (no application)`. Tapping it opens the Sheet. Any reply you've already answered from this Gmail account in the same thread is automatically updated in the Sheet (`status` → `replied`, `replied_at`, and `my_reply` with the quoted previous email stripped), left out of the open list, and counted on a last line such as `+2 marked "replied" in the Sheet`. A reply you sent in a new thread is found too, by the employer's address, company domain or name. A reply sent from another account isn't. You can still change `status` by hand (`done`, `waiting`…) at any time. No open replies, no push.
 
 ### 4. Keep it running
 
@@ -311,7 +351,7 @@ At 08:00 one push lists every reply still at status `new`, oldest first, with it
 - Mail that arrives while n8n is stopped, read or not, is picked up once when it starts again (up to 10 per poll). Restarts don't re-send old mail: the trigger remembers the time of the last message it handled.
 - **Google logins:** with a Personal-mode client they don't expire on a schedule. With a Testing-mode app they expire every 7 days: when runs fail with an auth error, open each credential in n8n and sign in again.
 - Times are written in `Asia/Manila`. Change `GENERIC_TIMEZONE` and `TZ` in `docker-compose.yml`, the zone in the **Append to Sheet** `received_at` expression, both workflows' timezone setting, and the `+08:00` offset in the digest's **Open replies** node.
-- After editing a workflow in n8n, run the two test scripts and `scripts/export.sh` and commit `workflows/`. The script strips the owner block, timestamps and version IDs. It refuses to export if any test data is pinned, or if the file contains a gmail/yahoo/icloud/outlook/hotmail address.
+- After editing a workflow in n8n, run the test scripts, `python3 scripts/build_api_workflow.py` and `scripts/export.sh` and commit `workflows/`. The script strips the owner block, timestamps and version IDs. It refuses to export if any test data is pinned, or if the file contains a gmail/yahoo/icloud/outlook/hotmail address.
 
 Quick health check:
 
@@ -335,7 +375,7 @@ Every run is listed under each workflow's **Executions** tab in n8n (http://loca
 
 ## Privacy and security
 
-- **What leaves your machine:** for each email that passes the inbox search and the filter, the sender, the subject and up to 4,000 characters of body text go to Anthropic (`claude`) or Google (`agy`) under your account. `claude` runs with `--no-session-persistence`. `agy` keeps each call as a conversation under `~/.gemini/antigravity-cli/`. Only job replies reach the Sheet and ntfy.sh. The digest push carries the employer names and next steps of open replies, and a link to the (private) Sheet.
+- **What leaves your machine:** for each email that passes the inbox search and the filter, the sender, the subject and up to 4,000 characters of body text go to Anthropic (`claude`) or Google (`agy`) under your account. `claude` runs with `--no-session-persistence`. `agy` keeps each call as a conversation under `~/.gemini/antigravity-cli/`. Only job replies reach the Sheet and ntfy.sh. With `LETTERS_FILE` set, your letters are copied to the Sheet as they are in that file, so leave out your phone number and email if you plan to share it. The digest push carries the employer names and next steps of open replies, and a link to the (private) Sheet.
 - **Gmail access:** the Gmail credential is limited to `gmail.readonly` (setup step 5), so n8n's token can read mail but not send, label, archive or delete it. The workflow has no mail-changing node either. n8n's default for this credential is full Gmail access; leave Custom Scopes on.
 - **Prompt injection:** email text is untrusted.
   - The bridge runs `claude` with all tools disabled (`--tools ""`) and `agy` in plan mode, each in an empty temporary folder.
@@ -350,12 +390,15 @@ Every run is listed under each workflow's **Executions** tab in n8n (http://loca
 |---|---|
 | `workflows/jrtGmailReplies1.json` | The reply workflow (source of truth) |
 | `workflows/jrtMorningDigest1.json` | The 08:00 digest workflow |
+| `workflows/jrtLettersStats1.json` | The hourly letters and stats workflow |
+| `workflows/api-key/` | The reply workflow with n8n's AI nodes, generated by `scripts/build_api_workflow.py` |
 | `scripts/test_workflows.mjs` | Runs the Code nodes from the JSON on synthetic data |
 | `scripts/test_bridge.py` | Offline tests for the bridge (parsing, prompt fencing, retry, HTTP errors) |
 | `scripts/classify_bridge.py` | Host-side classifier: HTTP `POST /classify`, plus `classify FILE...` for tests |
 | `scripts/install_bridge_agent.sh` | Installs or removes the bridge's macOS launch agent |
 | `scripts/export.sh` | Exports the workflows from n8n and cleans them |
-| `samples/` | 10 synthetic emails and the accuracy results |
+| `scripts/eval_samples.py`, `scripts/test_eval.py` | Scores a CLI, model or prompt on the test emails; offline checks of those emails |
+| `samples/`, `samples/hard/` | 10 basic and 50 hard synthetic emails, with results |
 | `docker-compose.yml`, `.env.example` | n8n container and settings |
 | `PLAN.md` | Design notes, verified n8n facts, gotchas, milestones |
 

@@ -1,0 +1,654 @@
+{
+  "id": "jrtLettersStats1",
+  "name": "Job Application Tracker – letters and stats",
+  "description": null,
+  "active": false,
+  "isArchived": false,
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours"
+            }
+          ]
+        }
+      },
+      "id": "5b0c7e10-3d52-4b7a-9f10-000000000001",
+      "name": "Every hour",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "id": "5b0c7e10-3d52-4b7a-9f10-000000000002",
+      "name": "Run now (CLI)",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        200
+      ],
+      "notes": "Lets `n8n execute --id=jrtLettersStats1` run the sync by hand."
+    },
+    {
+      "parameters": {
+        "url": "http://host.docker.internal:8765/letters",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "5b0c7e10-3d52-4b7a-9f10-000000000003",
+      "name": "Get letters (bridge)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        0
+      ],
+      "alwaysOutputData": true,
+      "notes": "Sent letters from LETTERS_FILE. Empty when that is unset: the stats then use the Applications tab only. Fails the run when the bridge is down, so good numbers are never overwritten with zeros."
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.JRT_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Letters",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "5b0c7e10-3d52-4b7a-9f10-000000000004",
+      "name": "Read letters",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        480,
+        0
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "3qF90hwRl0rbdmAT",
+          "name": "Google Sheets account"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.JRT_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Stats",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "5b0c7e10-3d52-4b7a-9f10-000000000005",
+      "name": "Read stats",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        720,
+        0
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "3qF90hwRl0rbdmAT",
+          "name": "Google Sheets account"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.JRT_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "Replies"
+        },
+        "options": {
+          "outputFormatting": {
+            "values": {
+              "general": "UNFORMATTED_VALUE",
+              "date": "SERIAL_NUMBER"
+            }
+          }
+        }
+      },
+      "id": "5b0c7e10-3d52-4b7a-9f10-000000000006",
+      "name": "Read replies",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        960,
+        0
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "3qF90hwRl0rbdmAT",
+          "name": "Google Sheets account"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "notes": "Dates come as serial numbers, so they read the same in every Sheet locale."
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.JRT_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Applications",
+          "mode": "name"
+        },
+        "options": {
+          "outputFormatting": {
+            "values": {
+              "general": "UNFORMATTED_VALUE",
+              "date": "SERIAL_NUMBER"
+            }
+          }
+        }
+      },
+      "id": "5b0c7e10-3d52-4b7a-9f10-000000000007",
+      "name": "Read applications",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1200,
+        0
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "3qF90hwRl0rbdmAT",
+          "name": "Google Sheets account"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "notes": "Dates come as serial numbers, so they read the same in every Sheet locale."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Letters + stats, step 1: one record per application, with every reply it got.\n// Applications come from two places: the letters the bridge serves (LETTERS_FILE) and the Form's Applications\n// tab. The same job in both (same job link) is counted once. Replies come from the Replies tab and from the\n// letters file, which also knows replies that never reached Gmail; one reply is often in both, so the larger\n// count wins instead of the sum.\nconst rowsOf = (name) => $(name).all().map((i) => i.json);\nconst pad = (n) => String(n).padStart(2, '0');\nconst id = (v) => String(v ?? '').trim(); // the Sheet returns an id made of digits as a number\n// Sheet serial number, \"2026-12-14 20:15\" or \"12/14/2026 20:15:00\" -> \"2026-12-14 20:15\"; no time -> \"2026-12-14\".\nconst when = (v) => {\n  if (typeof v === 'number') return new Date(Math.round((v - 25569) * 1440) * 60000).toISOString().slice(0, 16).replace('T', ' ');\n  const t = String(v ?? '');\n  const iso = t.match(/(\\d{4})-(\\d{2})-(\\d{2})/);\n  const us = t.match(/(\\d{1,2})\\/(\\d{1,2})\\/(\\d{4})/);\n  const date = iso ? iso[0] : us ? `${us[3]}-${pad(us[1])}-${pad(us[2])}` : '';\n  const time = t.match(/[ T](\\d{1,2}):(\\d{2})/);\n  return date && time ? `${date} ${pad(time[1])}:${time[2]}` : date;\n};\nconst day = (v) => when(v).slice(0, 10);\n// The same job posted with different tracking parameters is one job; other parameters can be the job's id\n// (indeed.com/viewjob?jk=..., ?gh_jid=...), so they stay.\nconst TRACKING = /^(utm_.*|trk.*|tracking.*|ref|refid|src|source|from|fbclid|gclid)$/;\nconst link = (v) => {\n  const [path, query = ''] = String(v ?? '').trim().replace(/^https?:\\/\\/(www\\.)?/i, '').replace(/#.*$/, '').split('?');\n  const kept = query.split('&').filter((q) => q && !TRACKING.test(q.split('=')[0].toLowerCase())).sort().join('&');\n  return path.toLowerCase().replace(/\\/+$/, '') + (kept ? `?${kept}` : '');\n};\nconst BOARDS = { 'onlinejobs.ph': 'onlinejobs.ph', 'linkedin.com': 'LinkedIn', 'indeed.com': 'Indeed', 'jobstreet.com': 'JobStreet',\n  'jobstreet.com.ph': 'JobStreet', 'glassdoor.com': 'Glassdoor', 'upwork.com': 'Upwork', 'kalibrr.com': 'Kalibrr' };\nconst source = (where, url) => {\n  if (String(where ?? '').trim()) return String(where).trim();\n  const host = link(url).split(/[/?]/)[0];\n  if (!host) return 'Unknown';\n  const board = Object.keys(BOARDS).find((b) => host === b || host.endsWith(`.${b}`));\n  return board ? BOARDS[board] : 'Company or other site';\n};\n\nconst apps = new Map();\nconst alias = new Map(); // application_id in the Replies tab -> key in apps\nconst byLink = new Map();\nfor (const l of rowsOf('Get letters (bridge)')) {\n  const key = id(l.application_id);\n  if (!key) continue;\n  apps.set(key, { ...l, application_id: key, has_letter: true, sent_on: day(l.sent_on), source: source('', l.job_link),\n    from_letters: Array.isArray(l.replies) ? l.replies : [], from_sheet: [] });\n  alias.set(key, key);\n  if (link(l.job_link)) byLink.set(link(l.job_link), key);\n}\nfor (const a of rowsOf('Read applications')) {\n  const key = id(a.id);\n  if (!key) continue;\n  const same = byLink.get(link(a['Job link']));\n  alias.set(key, same || key);\n  if (same) continue;\n  apps.set(key, { application_id: key, has_letter: false, sent_on: day(a.Timestamp), company: a.Company || '',\n    role: a.Role || '', match: '', source: source(a.Where, a['Job link']), from_letters: [], from_sheet: [] });\n}\n\nlet unlinked = 0;\nfor (const r of rowsOf('Read replies')) {\n  if (!r.received_at && !r.gmail_link) continue; // an empty row\n  const app = apps.get(alias.get(id(r.application_id)));\n  if (app) app.from_sheet.push({ date: when(r.received_at), category: r.category || '' });\n  else unlinked += 1;\n}\n\nconst out = [...apps.values()].map(({ from_letters, from_sheet, replies, ...a }) => {\n  const all = [...from_letters, ...from_sheet].map((r) => ({ date: day(r.date), at: when(r.date), category: r.category || '' }));\n  const dated = all.filter((r) => r.date).sort((x, y) => x.at.localeCompare(y.at));\n  const last = dated[dated.length - 1];\n  // Several entries on the last day: take the latest one that says what kind of reply it was.\n  const lastKind = last && (dated.filter((r) => r.date === last.date && r.category).pop()?.category || 'reply');\n  const first = dated.find((r) => !a.sent_on || r.date >= a.sent_on);\n  return { json: { ...a,\n    replies: Math.max(from_letters.length, from_sheet.length),\n    last_reply: last ? `${lastKind.replace(/_/g, ' ')} (${last.date})` : '',\n    kinds: [...new Set(all.map((r) => r.category).filter(Boolean))],\n    days_to_reply: a.sent_on && first ? Math.round((Date.parse(first.date) - Date.parse(a.sent_on)) / 86400000) : null,\n  } };\n});\nreturn [...out, { json: { unlinked_replies: unlinked } }];\n"
+      },
+      "id": "5b0c7e10-3d52-4b7a-9f10-000000000008",
+      "name": "Combine applications",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Letters + stats, step 2a: only the letters that are new or changed since the last run, oldest first.\n// Columns you add to the tab yourself are never touched.\nconst COLUMNS = ['sent_on', 'company', 'role', 'match', 'pay', 'letter', 'replies', 'last_reply', 'check', 'job_link', 'application_id'];\nconst CELL_LIMIT = 49000; // Google Sheets allows 50,000 characters per cell\nconst text = (v) => String(v ?? '').replace(/\\r\\n/g, '\\n').trim();\nconst before = new Map($('Read letters').all().map((i) => [String(i.json.application_id ?? ''), i.json]));\nreturn $input.all().map((i) => i.json).filter((a) => a.has_letter)\n  .map((a) => Object.fromEntries(COLUMNS.map((c) => [c, c === 'letter' ? text(a.letter).slice(0, CELL_LIMIT) : a[c] ?? ''])))\n  .filter((row) => {\n    const old = before.get(row.application_id);\n    return !old || COLUMNS.some((c) => text(old[c]) !== text(row[c]));\n  })\n  .sort((x, y) => String(x.sent_on).localeCompare(String(y.sent_on)))\n  .map((json) => ({ json }));\n"
+      },
+      "id": "5b0c7e10-3d52-4b7a-9f10-000000000009",
+      "name": "Changed letters",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1680,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.JRT_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Letters",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "application_id"
+          ],
+          "schema": [
+            {
+              "id": "sent_on",
+              "displayName": "sent_on",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "company",
+              "displayName": "company",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "role",
+              "displayName": "role",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "match",
+              "displayName": "match",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "pay",
+              "displayName": "pay",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "letter",
+              "displayName": "letter",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "replies",
+              "displayName": "replies",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "last_reply",
+              "displayName": "last_reply",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "check",
+              "displayName": "check",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "job_link",
+              "displayName": "job_link",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "application_id",
+              "displayName": "application_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "handlingExtraData": "insertInNewColumn"
+        }
+      },
+      "id": "5b0c7e10-3d52-4b7a-9f10-00000000000a",
+      "name": "Save letters",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1920,
+        -100
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "3qF90hwRl0rbdmAT",
+          "name": "Google Sheets account"
+        }
+      },
+      "notes": "Written as plain values (RAW), so a letter can never turn into a formula."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Letters + stats, step 2b: how far applications got (applied -> replied -> interview -> offer), in total and by\n// source, match level and month. An application counts once per stage, however many emails it got.\n// Emits only the rows that changed. A group that no longer exists is set to 0, not left with old numbers.\nconst COUNTS = ['applications', 'replied', 'interviews', 'offers', 'rejections'];\nconst RATES = ['reply_rate', 'interview_rate', 'offer_rate'];\nconst COLUMNS = ['group', 'section', ...COUNTS, ...RATES, 'median_days_to_reply'];\nconst items = $input.all().map((i) => i.json);\nconst apps = items.filter((a) => a.application_id);\nconst unlinked = items.find((a) => a.unlinked_replies !== undefined)?.unlinked_replies || 0;\n\nconst median = (values) => {\n  const v = values.filter((n) => n !== null && n !== undefined).sort((a, b) => a - b);\n  if (!v.length) return '';\n  const mid = Math.floor(v.length / 2);\n  return v.length % 2 ? v[mid] : (v[mid - 1] + v[mid]) / 2;\n};\nconst row = (section, group, list) => {\n  const count = (test) => list.filter(test).length;\n  const n = list.length;\n  const c = { applications: n, replied: count((a) => a.replies > 0), interviews: count((a) => a.kinds.includes('interview')),\n    offers: count((a) => a.kinds.includes('offer')), rejections: count((a) => a.kinds.includes('rejection')) };\n  const rate = (k) => (n ? Math.round((k / n) * 1000) / 1000 : 0);\n  return { group, section, ...c, reply_rate: rate(c.replied), interview_rate: rate(c.interviews), offer_rate: rate(c.offers),\n    median_days_to_reply: median(list.map((a) => a.days_to_reply)) };\n};\nconst by = (section, key) => {\n  const groups = new Map();\n  for (const a of apps) {\n    const k = key(a);\n    if (k) groups.set(k, [...(groups.get(k) || []), a]);\n  }\n  return [...groups.keys()].sort().map((k) => row(section, k, groups.get(k)));\n};\n\nconst rows = [\n  row('total', 'All applications', apps),\n  // Replies nobody linked to an application are missing from every rate, so say how many there are.\n  { ...Object.fromEntries(COLUMNS.map((c) => [c, ''])), group: 'Replies without an application', section: 'total', replied: unlinked },\n  ...by('source', (a) => a.source),\n  ...by('match', (a) => a.match && `${a.match} match`),\n  ...by('month sent', (a) => (a.sent_on ? `sent ${a.sent_on.slice(0, 7)}` : 'no sent date')),\n];\nconst old = new Map($('Read stats').all().filter((i) => i.json.group).map((i) => [i.json.group, i.json]));\nconst now = new Set(rows.map((r) => r.group));\nfor (const [group, r] of old) if (!now.has(group)) rows.push(row(r.section || '', group, []));\nreturn rows.filter((r) => !old.has(r.group) || COLUMNS.some((c) => String(old.get(r.group)[c] ?? '') !== String(r[c])))\n  .map((json) => ({ json }));\n"
+      },
+      "id": "5b0c7e10-3d52-4b7a-9f10-00000000000b",
+      "name": "Changed stats",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1680,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.JRT_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Stats",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "group"
+          ],
+          "schema": [
+            {
+              "id": "group",
+              "displayName": "group",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "section",
+              "displayName": "section",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "applications",
+              "displayName": "applications",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "replied",
+              "displayName": "replied",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "interviews",
+              "displayName": "interviews",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "offers",
+              "displayName": "offers",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "rejections",
+              "displayName": "rejections",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "reply_rate",
+              "displayName": "reply_rate",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "interview_rate",
+              "displayName": "interview_rate",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "offer_rate",
+              "displayName": "offer_rate",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "median_days_to_reply",
+              "displayName": "median_days_to_reply",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "handlingExtraData": "insertInNewColumn"
+        }
+      },
+      "id": "5b0c7e10-3d52-4b7a-9f10-00000000000c",
+      "name": "Save stats",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1920,
+        120
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "3qF90hwRl0rbdmAT",
+          "name": "Google Sheets account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Every hour": {
+      "main": [
+        [
+          {
+            "node": "Get letters (bridge)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run now (CLI)": {
+      "main": [
+        [
+          {
+            "node": "Get letters (bridge)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get letters (bridge)": {
+      "main": [
+        [
+          {
+            "node": "Read letters",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read letters": {
+      "main": [
+        [
+          {
+            "node": "Read stats",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read stats": {
+      "main": [
+        [
+          {
+            "node": "Read replies",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read replies": {
+      "main": [
+        [
+          {
+            "node": "Read applications",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read applications": {
+      "main": [
+        [
+          {
+            "node": "Combine applications",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Combine applications": {
+      "main": [
+        [
+          {
+            "node": "Changed letters",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Changed stats",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Changed letters": {
+      "main": [
+        [
+          {
+            "node": "Save letters",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Changed stats": {
+      "main": [
+        [
+          {
+            "node": "Save stats",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Manila",
+    "saveDataSuccessExecution": "none"
+  },
+  "meta": null,
+  "nodeGroups": [],
+  "pinData": {},
+  "sourceWorkflowId": null,
+  "tags": []
+}

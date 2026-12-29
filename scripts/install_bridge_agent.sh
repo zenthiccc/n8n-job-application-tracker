@@ -13,7 +13,17 @@ BIN_DIR="$HOME/Library/Application Support/job-reply-tracker/bin"
 PY="$BIN_DIR/python3 - Job Reply Bridge"
 DOMAIN="gui/$(id -u)"
 
-launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+loaded() { launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; }
+if loaded; then
+  ERR=$(launchctl bootout "$DOMAIN/$LABEL" 2>&1) || true
+  # The old bridge first finishes the emails it is classifying; launchd stops it after ExitTimeOut (300 s).
+  WAITED=0
+  while loaded; do
+    if [ "$WAITED" -ge 310 ]; then echo "STOP: could not stop $LABEL. $ERR" >&2; exit 1; fi
+    [ "$WAITED" -eq 5 ] && echo "waiting for the bridge to finish the emails it is classifying..."
+    sleep 1; WAITED=$((WAITED + 1))
+  done
+fi
 if [ "$1" = "uninstall" ]; then
   rm -f "$PLIST" "$PY"
   echo "removed $LABEL"
@@ -29,7 +39,7 @@ cat > "$PLIST" <<EOF
 <plist version="1.0">
 <dict>
 	<key>Comment</key>
-	<string>Job Reply Tracker classify bridge: n8n (Docker) -> claude -p / agy -p on 127.0.0.1:8765 ($REPO/scripts/classify_bridge.py)</string>
+	<string>Job Application Tracker classify bridge: n8n (Docker) -> claude -p / agy -p on 127.0.0.1:8765 ($REPO/scripts/classify_bridge.py)</string>
 	<key>Label</key>
 	<string>$LABEL</string>
 	<key>ProgramArguments</key>
@@ -53,6 +63,8 @@ cat > "$PLIST" <<EOF
 	<true/>
 	<key>ProcessType</key>
 	<string>Background</string>
+	<key>ExitTimeOut</key>
+	<integer>300</integer>
 	<key>ThrottleInterval</key>
 	<integer>30</integer>
 	<key>StandardOutPath</key>

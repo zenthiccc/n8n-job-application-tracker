@@ -1,0 +1,8 @@
+From: Harbor View Rentals <leasing@harborview.example.com>
+Subject: Your application has been approved
+
+Dear Alex,
+
+Good news: your application for unit 12B is approved. Please sign the contract by Friday and tell us your start date so we can prepare the keys.
+
+Harbor View Leasing

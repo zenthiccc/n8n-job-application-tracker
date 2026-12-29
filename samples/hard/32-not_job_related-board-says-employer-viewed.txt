@@ -1,0 +1,8 @@
+From: JobHarbor <alerts@jobharbor.example.com>
+Subject: An employer viewed your application
+
+Good news, Alex! Tallgrass viewed your application for Workflow Engineer.
+
+Applicants who upgrade to JobHarbor Plus are 3x more likely to get an interview. See similar jobs below.
+
+You are receiving this because you turned on activity alerts.

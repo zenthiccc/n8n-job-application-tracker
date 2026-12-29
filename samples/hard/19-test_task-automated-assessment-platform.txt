@@ -1,0 +1,10 @@
+From: SkillGauge <no-reply@skillgauge.example.com>
+Subject: Copperleaf invited you to an assessment
+
+Hi Alex Reyes,
+
+Copperleaf has invited you to complete the assessment "Automation Developer (90 min)" for your application. The link expires in 5 days.
+
+Start assessment: https://skillgauge.example.com/t/abc
+
+This is an automated message from SkillGauge.

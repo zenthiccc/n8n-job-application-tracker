@@ -50,7 +50,8 @@ const APPS = [
 
 const reply = workflow('jrtGmailReplies1.json');
 const match = codeOf(reply, 'Match application');
-const matchAll = (apps, rs = replies) => run(match, { input: apps, nodes: { 'Collect reply': rs } }).map((i) => i.json);
+const matchAll = (apps, rs = replies, local = [{}]) => run(match, { input: apps,
+  nodes: { 'Collect reply': rs, 'Get local applications': local } }).map((i) => i.json);
 
 test('Collect reply flattens the email and the verdict', () => {
   const out = run(codeOf(reply, 'Collect reply'), {
@@ -90,6 +91,23 @@ test('each sample reply finds its application by the intended rule', () => {
   });
 });
 
+test('applications outside the Sheet are matched when the Sheet has none', () => {
+  const local = [{ ...APPS[0], id: '2026-12-01-brightloop' }, { ...APPS[2], id: '2026-12-03-quillstack' }];
+  const ids = (sheet) => matchAll(sheet, replies, local).map((r) => r.application_id);
+  assert.equal(ids([{}])[0], '2026-12-01-brightloop');
+  assert.equal(ids(APPS)[0], 'A261201090000', 'the Sheet wins when both list it');
+  assert.equal(matchAll([{}], replies, [{ error: 'bridge down' }])[0].application_id, '');
+});
+
+test('only the bridge gets the email text, looked up by message id', () => {
+  const node = reply.nodes.find((n) => n.name === 'File reply (bridge)');
+  const expr = node.parameters.jsonBody.replace(/^=\{\{|\}\}$/g, '');
+  const mails = [{ json: { message_id: 'a', body: 'first' } }, { json: { message_id: 'b', body: 'second' } }];
+  const out = JSON.parse(new Function('$json', '$', `return ${expr}`)({ message_id: 'b', category: 'offer' }, () => ({ all: () => mails })));
+  assert.deepEqual(out, { event: 'reply', message_id: 'b', category: 'offer', body: 'second' });
+  assert.ok(!JSON.stringify(reply.nodes.find((n) => n.name === 'Append to Sheet').parameters).includes('body'));
+});
+
 test('label is "Company – Role"', () => {
   assert.equal(matchAll(APPS)[0].application, 'Brightloop Labs – Automation Specialist');
 });
@@ -118,10 +136,12 @@ test('empty tab, error item and blank rows are ignored', () => {
   assert.equal(matchAll([{ row_number: 7, Company: '', Role: '', id: '' }])[1].application_id, '');
 });
 
-// Digest: Open replies -> two Gmail lookups -> Check threads -> (Build digest) + (Answered only -> get my reply -> Format reply update).
+// Digest: Open replies -> two Gmail lookups -> Check threads -> search/get follow-ups -> Resolve follow-ups -> (Build digest) + (Answered only -> get my reply -> Format reply update).
 const dwf = workflow('jrtMorningDigest1.json');
 const openCode = codeOf(dwf, 'Open replies');
 const checkCode = codeOf(dwf, 'Check threads');
+const expandCode = codeOf(dwf, 'Expand follow-up candidates');
+const resolveCode = codeOf(dwf, 'Resolve follow-ups');
 const buildCode = codeOf(dwf, 'Build digest');
 const formatCode = codeOf(dwf, 'Format reply update');
 const day = (d) => new Date(Date.now() - d * 86400000).toLocaleString('sv-SE', { timeZone: 'Asia/Manila' }).slice(0, 16);
@@ -130,16 +150,47 @@ const row = (o) => ({ received_at: day(1), from: 'x', employer: 'Acme', subject:
   application: 'Acme – Dev', gmail_link: `https://mail.google.com/mail/u/0/#all/19b2c0ffee${(nextId += 1)}`, ...o });
 const failedLookup = () => ({ error: { message: 'Requested entity was not found.' } });
 const b64url = (s) => Buffer.from(s, 'utf8').toString('base64url');
+const metaMsg = ({ id, labels = ['INBOX'], internalDate, from = '', to = '', cc = '', subject = '', snippet = '' }) => ({
+  id,
+  labelIds: labels,
+  internalDate: String(internalDate),
+  snippet,
+  payload: {
+    headers: [
+      ...(from ? [{ name: 'From', value: from }] : []),
+      ...(to ? [{ name: 'To', value: to }] : []),
+      ...(cc ? [{ name: 'Cc', value: cc }] : []),
+      ...(subject ? [{ name: 'Subject', value: subject }] : []),
+    ],
+  },
+});
 // Runs the digest the way n8n does: items cross nodes as JSON; with nothing open the Gmail and downstream nodes never run.
-const checkThreads = (rows, threadOf = failedLookup) => {
+const resolveDigest = (rows, threadOf = failedLookup, followUpsOf = () => []) => {
   const open = JSON.parse(JSON.stringify(run(openCode, { input: rows }).map((i) => i.json)));
   if (!open.length) return [];
-  return JSON.parse(JSON.stringify(run(checkCode, { input: open.map(threadOf), nodes: { 'Open replies': open } }).map((i) => i.json)));
+  const checked = JSON.parse(JSON.stringify(run(checkCode, { input: open.map(threadOf), nodes: { 'Open replies': open } }).map((i) => i.json)));
+  const searches = checked.map((r) => {
+    const msgs = r.is_answered ? [] : followUpsOf(r);
+    return msgs && msgs.error ? msgs : { messages: (msgs || []).map((m) => ({ id: m.id })) };
+  });
+  const expanded = JSON.parse(JSON.stringify(run(expandCode, { input: searches, nodes: { 'Check threads': checked } }).map((i) => i.json)));
+  const byId = new Map();
+  checked.forEach((r) => {
+    if (r.is_answered) return;
+    const msgs = followUpsOf(r);
+    if (Array.isArray(msgs)) msgs.forEach((m) => { if (m?.id) byId.set(m.id, m); });
+  });
+  const fetched = expanded.map((c) => (c._noop ? { resultSizeEstimate: 0 } : (byId.get(c.candidate_id) || failedLookup())));
+  return JSON.parse(JSON.stringify(run(resolveCode, {
+    input: fetched,
+    nodes: { 'Check threads': checked, 'Gmail: search follow-ups': searches },
+  }).map((i) => i.json)));
 };
-const digest = (rows, threadOf = failedLookup) => {
-  const checked = checkThreads(rows, threadOf);
-  if (!checked.length) return [];
-  return run(buildCode, { input: checked }).map((i) => i.json);
+const checkThreads = (rows, threadOf = failedLookup) => resolveDigest(rows, threadOf);
+const digest = (rows, threadOf = failedLookup, followUpsOf = () => []) => {
+  const resolved = resolveDigest(rows, threadOf, followUpsOf);
+  if (!resolved.length) return [];
+  return run(buildCode, { input: resolved }).map((i) => i.json);
 };
 // A Gmail thread (format=minimal) holding the reply, plus your own messages `hours` after it (negative = before).
 const HOUR = 3600000;
@@ -329,6 +380,277 @@ test('Mark replied in Sheet updates status, replied_at and my_reply matched on g
   assert.equal(node.parameters.columns.mappingMode, 'autoMapInputData');
   assert.deepEqual(node.parameters.columns.matchingColumns, ['gmail_link']);
   assert.equal(node.parameters.options.handlingExtraData, 'insertInNewColumn');
+});
+
+test('Expand follow-up candidates emits a _noop sentinel when there are no candidates', () => {
+  const out = run(expandCode, {
+    input: [{ resultSizeEstimate: 0 }],
+    nodes: { 'Check threads': [{ message_id: 'm1', is_answered: false }] },
+  }).map((i) => i.json);
+  assert.deepEqual(out, [{ candidate_id: '', _noop: true }]);
+});
+
+test('digest detects automated assessment completion confirmation and marks row done', () => {
+  const r = row({
+    received_at: '2026-12-16 23:18',
+    from: '"Online Assessment Sent by Brightloop Hiring Team" <noreply@testtrick.com>',
+    employer: 'Brightloop Labs',
+    category: 'test_task',
+    next_step: 'Complete the online assessment',
+  });
+  const confirm = (openRow) => [metaMsg({
+    id: 'confirm1',
+    labels: ['INBOX', 'CATEGORY_UPDATES'],
+    internalDate: openRow.since + 33 * HOUR,
+    from: '"Online Assessment Sent by Brightloop Labs Team" <noreply@testtrick.com>',
+    subject: 'Assessment Completed For',
+    snippet: 'Online Assessment Sent By Brightloop Labs SUBMITTED Thank you for taking the time to complete our assessment.',
+  })];
+  assert.deepEqual(digest([r], thread([]), confirm), [], 'completed assessment should not trigger a push');
+  const [resolved] = resolveDigest([r], thread([]), confirm);
+  assert.equal(resolved.is_answered, true);
+  assert.equal(resolved.new_status, 'done');
+  assert.equal(resolved.sent_message_id, '');
+  assert.match(resolved.confirmation_note, /^\[confirmed\] Assessment Completed For/);
+  const [sheetUpdate] = run(formatCode, { input: [{ resultSizeEstimate: 0 }], nodes: { 'Answered only': [resolved] } }).map((i) => i.json);
+  assert.equal(sheetUpdate.status, 'done');
+  assert.equal(sheetUpdate.replied_at, resolved.replied_at);
+  assert.match(sheetUpdate.my_reply, /^\[confirmed\] Assessment Completed For/);
+});
+
+test('digest detects Calendly/third-party scheduling confirmation naming the employer', () => {
+  const r = row({
+    received_at: '2026-12-18 09:00',
+    from: 'Priya Nair <priya@brightloop.example.com>',
+    employer: 'Brightloop Labs',
+    category: 'interview',
+  });
+  const confirm = (openRow) => [metaMsg({
+    id: 'cal1',
+    internalDate: openRow.since + 2 * HOUR,
+    from: 'Calendly <notifications@calendly.com>',
+    subject: 'Confirmed: 30-Minute Interview with Brightloop Labs',
+    snippet: 'Your event has been scheduled for Thursday at 10:00 AM.',
+  })];
+  assert.deepEqual(digest([r], thread([]), confirm), []);
+  const [resolved] = resolveDigest([r], thread([]), confirm);
+  assert.equal(resolved.new_status, 'done');
+});
+
+test('digest ignores reminder emails, rejection thank-yous, and other employers on the same platform', () => {
+  const r = row({
+    received_at: '2026-12-16 23:18',
+    from: '"Online Assessment Sent by Brightloop Labs" <noreply@testtrick.com>',
+    employer: 'Brightloop Labs',
+    category: 'test_task',
+  });
+  const falseCandidates = (openRow) => [
+    metaMsg({
+      id: 'rem1',
+      internalDate: openRow.since + 12 * HOUR,
+      from: '"Online Assessment Sent by Brightloop Labs" <noreply@testtrick.com>',
+      subject: 'Reminder: Complete your assessment before it expires',
+      snippet: 'You have not yet completed your assessment for Brightloop Labs.',
+    }),
+    metaMsg({
+      id: 'rem2',
+      internalDate: openRow.since + 13 * HOUR,
+      from: '"Online Assessment Sent by Brightloop Labs" <noreply@testtrick.com>',
+      subject: 'Your Brightloop Labs assessment',
+      snippet: 'You have not completed your assessment yet. Once you have completed your assessment we will review it.',
+    }),
+    metaMsg({
+      id: 'other1',
+      internalDate: openRow.since + 15 * HOUR,
+      from: '"Online Assessment Sent by Other Corp" <noreply@testtrick.com>',
+      subject: 'Assessment Completed For',
+      snippet: 'Thank you for completing the assessment for Other Corp.',
+    }),
+    metaMsg({
+      id: 'rej1',
+      internalDate: openRow.since + 20 * HOUR,
+      from: 'hr@brightloop.example.com',
+      subject: 'Update on your application',
+      snippet: 'Thank you for taking the time to apply to Brightloop Labs. Unfortunately we went with another candidate.',
+    }),
+  ];
+  const [out] = digest([r], thread([]), falseCandidates);
+  assert.equal(out.count, 1);
+  assert.match(out.message, /Brightloop Labs/);
+});
+
+test('digest detects cross-thread SENT replies by sender, company domain, or multi-word employer', () => {
+  const r1 = row({ received_at: '2026-12-18 09:00', from: 'Priya <priya@brightloop.example.com>', employer: 'Brightloop Labs' });
+  const r2 = row({ received_at: '2026-12-18 10:00', from: 'noreply@testtrick.com', employer: 'Harbor Pixel' });
+  const r3 = row({ received_at: '2026-12-18 11:00', from: 'alex@northpeak.example.com', employer: 'Northpeak' });
+  const followUps = (openRow) => {
+    if (openRow.employer === 'Brightloop Labs') {
+      return [metaMsg({
+        id: 'sent_domain',
+        labels: ['SENT'],
+        internalDate: openRow.since + 3 * HOUR,
+        to: 'hiring@brightloop.example.com',
+        subject: 'Following up on interview',
+      })];
+    }
+    if (openRow.employer === 'Harbor Pixel') {
+      return [metaMsg({
+        id: 'sent_emp',
+        labels: ['SENT'],
+        internalDate: openRow.since + 2 * HOUR,
+        to: 'founder@custom-agency.example.net',
+        subject: 'Harbor Pixel assessment question',
+      })];
+    }
+    // Draft and earlier SENT should NOT count
+    return [
+      metaMsg({ id: 'draft1', labels: ['DRAFT', 'SENT'], internalDate: openRow.since + HOUR, to: 'alex@northpeak.example.com' }),
+      metaMsg({ id: 'old1', labels: ['SENT'], internalDate: openRow.since - HOUR, to: 'alex@northpeak.example.com' }),
+    ];
+  };
+  const resolved = resolveDigest([r1, r2, r3], thread([]), followUps);
+  assert.equal(resolved[0].is_answered, true);
+  assert.equal(resolved[0].new_status, 'replied');
+  assert.equal(resolved[0].sent_message_id, 'sent_domain');
+  assert.equal(resolved[1].is_answered, true);
+  assert.equal(resolved[1].new_status, 'replied');
+  assert.equal(resolved[1].sent_message_id, 'sent_emp');
+  assert.equal(resolved[2].is_answered, false);
+});
+
+test('digest footer reports both replied and done counts when mixed', () => {
+  const rows = [
+    row({ employer: 'Replied Co', from: 'a@replied.example.com' }),
+    row({ employer: 'Completed Co', from: 'noreply@testtrick.com', category: 'test_task' }),
+    row({ employer: 'Still Open Co', from: 'b@open.example.com' }),
+  ];
+  const [out] = digest(
+    rows,
+    (r) => (r.employer === 'Replied Co' ? thread([2]) : thread([]))(r),
+    (r) => (r.employer === 'Completed Co' ? [metaMsg({
+      id: 'c1',
+      internalDate: r.since + 2 * HOUR,
+      from: 'noreply@testtrick.com',
+      subject: 'Assessment Completed',
+      snippet: 'Completed Co assessment submitted.',
+    })] : []),
+  );
+  assert.equal(out.title, '1 open job reply');
+  assert.equal(out.message, '• interview – Still Open Co (1d)\n+1 marked "replied", +1 marked "done" in the Sheet');
+  assert.equal(out.answered, 2);
+});
+
+// ---- Letters and stats
+
+const lettersWf = workflow('jrtLettersStats1.json');
+const LETTERS = [
+  { application_id: 'a1', sent_on: '2026-12-01', company: 'Brightloop Labs', role: 'Automation Specialist', match: 'strong', pay: '$12/h',
+    job_link: 'https://www.onlinejobs.ph/jobseekers/job/1', letter: '=Hello', check: '', replies: [{ date: '2026-12-04', category: '' }] },
+  { application_id: 'a2', sent_on: '2026-12-10', company: 'Quillstack', role: 'Data Engineer', match: 'medium', pay: '',
+    job_link: 'https://jobs.quillstack.example.com/7', letter: 'Hi', check: '', replies: [] },
+  { application_id: 'a3', sent_on: '', company: 'Northpeak', role: 'Developer', match: 'strong', pay: '',
+    job_link: '', letter: 'Hey', check: 'no sent date', replies: [] },
+];
+const sync = ({ letters = LETTERS, sheet = [{}], forms = [{}], oldLetters = [{}], oldStats = [{}] } = {}) => {
+  const combined = run(codeOf(lettersWf, 'Combine applications'), { nodes: {
+    'Get letters (bridge)': letters, 'Read replies': sheet, 'Read applications': forms } }).map((i) => i.json);
+  const rows = run(codeOf(lettersWf, 'Changed letters'), { input: combined, nodes: { 'Read letters': oldLetters } }).map((i) => i.json);
+  const stats = run(codeOf(lettersWf, 'Changed stats'), { input: combined, nodes: { 'Read stats': oldStats } }).map((i) => i.json);
+  return { rows, stats, stat: (g) => stats.find((r) => r.group === g) };
+};
+
+test('letters: one row each, with replies from both places counted once', () => {
+  const { rows } = sync({ sheet: [
+    { received_at: '2026-12-04 09:00', category: 'interview', application_id: 'a1' },
+    { received_at: '12/14/2026 8:05:00', category: 'screening_question', application_id: 'a2' },
+  ] });
+  const got = Object.fromEntries(rows.map((r) => [r.application_id, [r.replies, r.last_reply]]));
+  assert.deepEqual(got, { a1: [1, 'interview (2026-12-04)'], a2: [1, 'screening question (2026-12-14)'], a3: [0, ''] });
+  assert.equal(lettersWf.nodes.find((n) => n.name === 'Save letters').parameters.options.cellFormat, 'RAW', 'a letter must not become a formula');
+});
+
+test('letters: a second run writes nothing, an edit writes only that row', () => {
+  const first = sync();
+  const again = sync({ oldLetters: first.rows, oldStats: first.stats });
+  assert.deepEqual([again.rows, again.stats], [[], []]);
+  const edited = LETTERS.map((l) => (l.application_id === 'a2' ? { ...l, letter: 'Hi again' } : l));
+  assert.deepEqual(sync({ letters: edited, oldLetters: first.rows }).rows.map((r) => r.application_id), ['a2']);
+});
+
+test('stats: stages, rates and days to the first reply', () => {
+  const { stat } = sync({ sheet: [
+    { received_at: '2026-12-05 09:00', category: 'interview', application_id: 'a1' },
+    { received_at: '2026-12-09 09:00', category: 'interview', application_id: 'a1' },
+    { received_at: '2026-12-20 09:00', category: 'offer', application_id: 'a1' },
+    { received_at: '2026-12-11 09:00', category: 'rejection', application_id: 'a2' },
+    { received_at: '2026-12-11 09:00', category: 'interview', application_id: '' },
+  ] });
+  const all = stat('All applications');
+  assert.deepEqual([all.applications, all.replied, all.interviews, all.offers, all.rejections], [3, 2, 1, 1, 1]);
+  assert.deepEqual([all.reply_rate, all.interview_rate, all.offer_rate], [0.667, 0.333, 0.333]);
+  assert.equal(all.median_days_to_reply, 2, 'a1 took 3 days, a2 took 1; a3 has no sent date');
+  assert.equal(stat('Replies without an application').replied, 1);
+  assert.equal(stat('onlinejobs.ph').applications, 1);
+  assert.equal(stat('strong match').reply_rate, 0.5);
+  assert.equal(stat('no sent date').applications, 1);
+});
+
+test('stats: Form applications count too, and the same job is not counted twice', () => {
+  const forms = [
+    { id: 'F1', Timestamp: '12/2/2026 10:00:00', Company: 'Harbor Pixel', Role: 'VA', Where: 'LinkedIn', 'Job link': '' },
+    { id: 'F2', Timestamp: '12/1/2026 10:00:00', Company: 'Brightloop Labs', Role: 'Automation Specialist', Where: 'onlinejobs.ph', 'Job link': 'https://onlinejobs.ph/jobseekers/job/1/?utm_source=mail' },
+  ];
+  const { stat, rows } = sync({ forms, sheet: [{ received_at: '2026-12-08 09:00', category: 'offer', application_id: 'F2' }] });
+  assert.equal(stat('All applications').applications, 4);
+  assert.equal(stat('LinkedIn').applications, 1);
+  assert.equal(stat('onlinejobs.ph').offers, 1, 'a reply linked to the Form entry counts for the letter');
+  assert.ok(!rows.some((r) => r.application_id.startsWith('F')), 'only applications with a letter are in the Letters tab');
+  assert.equal(sync({ letters: [{}], forms }).stat('All applications').applications, 2, 'works without letters');
+});
+
+test('stats: job links that differ only in their job id are different jobs', () => {
+  const letters = [{ ...LETTERS[0], job_link: 'https://ph.indeed.com/viewjob?jk=111&from=mail', replies: [] }];
+  const forms = [{ id: 'F1', Timestamp: 46360, Company: 'Harbor Pixel', Role: 'VA', Where: '', 'Job link': 'https://ph.indeed.com/viewjob?jk=222' }];
+  const { stat, rows } = sync({ letters, forms, sheet: [{ received_at: 46365.5, category: 'offer', application_id: 'F1' }] });
+  assert.deepEqual([stat('Indeed').applications, stat('Indeed').offers, rows[0].replies], [2, 1, 0]);
+});
+
+test('letters: the latest reply of the last day wins', () => {
+  const { rows } = sync({ sheet: [
+    { received_at: '2026-12-04 9:00', category: 'interview', application_id: 'a1' },
+    { received_at: '2026-12-04 17:00', category: 'rejection', application_id: 'a1' },
+  ] });
+  assert.equal(rows.find((r) => r.application_id === 'a1').last_reply, 'rejection (2026-12-04)');
+});
+
+test('stats: Sheet serial dates and ids made of digits', () => {
+  const letters = [{ ...LETTERS[1], application_id: '42', sent_on: '2026-12-10' }];
+  const forms = [{ id: 7, Timestamp: 46370.5, Company: 'B', Role: 'C', Where: 'LinkedIn', 'Job link': '' }]; // 2026-12-14 12:00
+  const { stat, rows } = sync({ letters, forms, sheet: [
+    { received_at: 46368.75, category: 'interview', application_id: 42 }, // 2026-12-12 18:00
+    { received_at: 46371, category: 'offer', application_id: '7' },
+  ] });
+  assert.equal(rows[0].last_reply, 'interview (2026-12-12)');
+  assert.deepEqual([stat('sent 2026-12').applications, stat('sent 2026-12').offers, stat('LinkedIn').median_days_to_reply], [2, 1, 1]);
+  for (const name of ['Read replies', 'Read applications']) {
+    assert.equal(lettersWf.nodes.find((n) => n.name === name).parameters.options.outputFormatting.values.date, 'SERIAL_NUMBER');
+  }
+});
+
+test('stats: known job boards are not counted as company sites', () => {
+  const at = (job_link) => sync({ letters: [{ ...LETTERS[0], job_link }] }).stats.find((r) => r.section === 'source').group;
+  assert.deepEqual(['https://www.upwork.com/jobs/1', 'https://ph.jobstreet.com.ph/2', 'https://quillstack.example.com/jobs'].map(at),
+    ['Upwork', 'JobStreet', 'Company or other site']);
+});
+
+test('a bridge restart is retried before a reply is given up as unclassified', () => {
+  const node = reply.nodes.find((n) => n.name === 'Classify (bridge)');
+  assert.deepEqual([node.retryOnFail, node.maxTries, node.waitBetweenTries, node.onError], [true, 3, 5000, 'continueRegularOutput']);
+});
+
+test('stats: a group that disappears is reset, not left with old numbers', () => {
+  const { stat } = sync({ oldStats: [{ group: 'Indeed', section: 'source', applications: 9, replied: 4 }] });
+  assert.deepEqual([stat('Indeed').applications, stat('Indeed').reply_rate], [0, 0]);
 });
 
 console.log(failures ? `\n${failures} failed` : '\nall passed');

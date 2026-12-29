@@ -1,4 +1,4 @@
-# n8n for Job Reply Tracker. Facts behind these values: PLAN.md → Verified facts.
+# n8n for Job Application Tracker. Facts behind these values: PLAN.md → Verified facts.
 services:
   n8n:
     image: n8nio/n8n
